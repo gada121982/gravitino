@@ -26,6 +26,8 @@ public enum SqlFunction {
   CURRENT_USER,
   /** Tests the effective user's flat membership in a named group. */
   IS_GROUP_MEMBER,
+  /** Tests whether a named role is granted directly to the effective user. */
+  IS_ROLE_MEMBER,
   /** Tests whether a FLOAT or DOUBLE value is NaN. */
   IS_NAN,
   /** Extracts the calendar year from a DATE or TIMESTAMP. */

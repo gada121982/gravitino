@@ -81,6 +81,10 @@ result: SqlDefinition{parameters={X=STRING}, resultType=BOOLEAN, body=LogicalExp
 source: (x STRING) RETURNS BOOLEAN -> CASE WHEN is_group_member('auditors') THEN x = 'US' ELSE x = CURRENT_USER() END
 result: SqlDefinition{parameters={X=STRING}, resultType=BOOLEAN, body=CaseExpression{attributes=[false, true], children=[FunctionCall{attributes=[IS_GROUP_MEMBER], children=[Literal{attributes=[STRING, auditors, STRING], children=[]}]}, Comparison{attributes=[EQ], children=[InputReference{attributes=[X, STRING], children=[]}, Literal{attributes=[STRING, US, STRING], children=[]}]}, Comparison{attributes=[EQ], children=[InputReference{attributes=[X, STRING], children=[]}, FunctionCall{attributes=[CURRENT_USER], children=[]}]}]}, quotedParameters=[], columnMask=false}
 
+=== role_case ===
+source: (x STRING) RETURNS BOOLEAN -> CASE WHEN is_role_member('analyst') THEN x = 'US' ELSE x = CURRENT_USER() END
+result: SqlDefinition{parameters={X=STRING}, resultType=BOOLEAN, body=CaseExpression{attributes=[false, true], children=[FunctionCall{attributes=[IS_ROLE_MEMBER], children=[Literal{attributes=[STRING, analyst, STRING], children=[]}]}, Comparison{attributes=[EQ], children=[InputReference{attributes=[X, STRING], children=[]}, Literal{attributes=[STRING, US, STRING], children=[]}]}, Comparison{attributes=[EQ], children=[InputReference{attributes=[X, STRING], children=[]}, FunctionCall{attributes=[CURRENT_USER], children=[]}]}]}, quotedParameters=[], columnMask=false}
+
 === simple_case ===
 source: (x STRING) RETURNS BOOLEAN -> CASE x WHEN 'US' THEN TRUE WHEN NULL THEN FALSE END
 result: SqlDefinition{parameters={X=STRING}, resultType=BOOLEAN, body=CaseExpression{attributes=[true, false], children=[InputReference{attributes=[X, STRING], children=[]}, Literal{attributes=[STRING, US, STRING], children=[]}, Literal{attributes=[BOOLEAN, TRUE, BOOLEAN], children=[]}, Literal{attributes=[NULL, , null], children=[]}, Literal{attributes=[BOOLEAN, FALSE, BOOLEAN], children=[]}]}, quotedParameters=[], columnMask=false}

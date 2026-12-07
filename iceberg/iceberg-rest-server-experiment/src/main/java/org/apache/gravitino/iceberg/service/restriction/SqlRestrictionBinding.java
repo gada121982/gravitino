@@ -117,6 +117,8 @@ final class SqlRestrictionBinding {
         return new Literal(LiteralType.STRING, context.user, SqlType.STRING);
       case IS_GROUP_MEMBER:
         return bool(context.group(((Literal) call.arguments().get(0)).value()));
+      case IS_ROLE_MEMBER:
+        return bool(context.role(((Literal) call.arguments().get(0)).value()));
       case YEAR:
       case MONTH:
       case DAY:
@@ -229,6 +231,7 @@ final class SqlRestrictionBinding {
     private final BindingContext delegate;
     private final String user;
     private final Map<String, Boolean> groups = new HashMap<>();
+    private final Map<String, Boolean> roles = new HashMap<>();
 
     Context(BindingContext delegate) {
       this.delegate = Objects.requireNonNull(delegate, "context cannot be null");
@@ -246,6 +249,19 @@ final class SqlRestrictionBinding {
             if (result == null || !result.isPresent()) {
               throw new IllegalArgumentException(
                   "Cannot resolve group membership for read restriction");
+            }
+            return result.get();
+          });
+    }
+
+    boolean role(String name) {
+      return roles.computeIfAbsent(
+          name,
+          key -> {
+            Optional<Boolean> result = delegate.roleMembership(key);
+            if (result == null || !result.isPresent()) {
+              throw new IllegalArgumentException(
+                  "Cannot resolve role membership for read restriction");
             }
             return result.get();
           });

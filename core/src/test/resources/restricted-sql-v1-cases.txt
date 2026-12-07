@@ -32,6 +32,7 @@ like	row	(x STRING) RETURNS BOOLEAN -> x LIKE 'Acme%'
 not_like	row	(x STRING) RETURNS BOOLEAN -> x NOT LIKE 'Acme%'
 precedence	row	(x STRING) RETURNS BOOLEAN -> NOT x = 'US' OR x IS NULL AND FALSE
 searched_case	row	(x STRING) RETURNS BOOLEAN -> CASE WHEN is_group_member('auditors') THEN x = 'US' ELSE x = CURRENT_USER() END
+role_case	row	(x STRING) RETURNS BOOLEAN -> CASE WHEN is_role_member('analyst') THEN x = 'US' ELSE x = CURRENT_USER() END
 simple_case	row	(x STRING) RETURNS BOOLEAN -> CASE x WHEN 'US' THEN TRUE WHEN NULL THEN FALSE END
 quoted_string	row	(x STRING) RETURNS BOOLEAN -> x = 'O''Brien\n😀'
 unsupported_user_attribute	row	(x STRING) RETURNS BOOLEAN -> x = user_attribute('region')

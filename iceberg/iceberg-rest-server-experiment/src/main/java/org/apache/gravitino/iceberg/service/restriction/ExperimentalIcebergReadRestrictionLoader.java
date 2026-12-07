@@ -35,7 +35,10 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserGroup;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AccessControlDispatcher;
+import org.apache.gravitino.authorization.User;
 import org.apache.gravitino.exceptions.NoSuchGroupException;
+import org.apache.gravitino.exceptions.NoSuchRoleException;
+import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.gravitino.meta.PolicyEntity;
@@ -261,6 +264,9 @@ public final class ExperimentalIcebergReadRestrictionLoader
     private final AccessControlDispatcher accessControlDispatcher;
     private final Optional<Set<String>> groups;
     private final Map<String, Optional<Boolean>> memberships = new HashMap<>();
+    private final Map<String, Optional<Boolean>> roleMemberships = new HashMap<>();
+    // Roles granted directly to the user; null until the first role lookup of this request.
+    private Optional<Set<String>> grantedRoles;
 
     IdentityBindingContext(
         String userName, String metalake, AccessControlDispatcher accessControlDispatcher) {
@@ -297,6 +303,57 @@ public final class ExperimentalIcebergReadRestrictionLoader
             group,
             metalake,
             exception);
+        return Optional.empty();
+      }
+    }
+
+    @Override
+    public Optional<Boolean> roleMembership(String role) {
+      return roleMemberships.computeIfAbsent(role, this::resolveRoleMembership);
+    }
+
+    private Optional<Boolean> resolveRoleMembership(String role) {
+      if (accessControlDispatcher == null) {
+        return Optional.empty();
+      }
+      try {
+        // An unknown role is unresolved, not FALSE: a policy naming a dropped or misspelled role
+        // must fail the load instead of silently selecting the non-member branch.
+        if (accessControlDispatcher.getRole(metalake, role) == null) {
+          return Optional.empty();
+        }
+        return grantedRoles().map(granted -> granted.contains(role));
+      } catch (NoSuchRoleException exception) {
+        return Optional.empty();
+      } catch (RuntimeException exception) {
+        LOG.warn(
+            "Failed to resolve role {} in metalake {} for Iceberg read restrictions",
+            role,
+            metalake,
+            exception);
+        return Optional.empty();
+      }
+    }
+
+    private Optional<Set<String>> grantedRoles() {
+      if (grantedRoles == null) {
+        grantedRoles = loadGrantedRoles();
+      }
+      return grantedRoles;
+    }
+
+    private Optional<Set<String>> loadGrantedRoles() {
+      try {
+        User user = accessControlDispatcher.getUser(metalake, userName);
+        if (user == null) {
+          return Optional.empty();
+        }
+        List<String> roles = user.roles();
+        return Optional.of(
+            roles == null
+                ? Collections.emptySet()
+                : Collections.unmodifiableSet(new HashSet<>(roles)));
+      } catch (NoSuchUserException exception) {
         return Optional.empty();
       }
     }

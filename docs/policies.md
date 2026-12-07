@@ -244,6 +244,10 @@ values remain stable for a conversion.
 An unknown group, unavailable subject or failed lookup is an error; an existing group without
 the subject returns FALSE. Group names must be non-empty string literals. Nested group expansion
 is unsupported.
+`is_role_member('role')` returns BOOLEAN: TRUE when the role is granted directly to the subject
+in the current metalake, FALSE when the role exists but is not granted to the subject. Roles the
+subject holds only through a group are not counted. An unknown role, a subject that is not a user
+of the metalake or a failed lookup is an error. Role names must be non-empty string literals.
 
 User attributes and implicit string-to-number conversions are unsupported.
 
@@ -297,6 +301,11 @@ is not a member of any group. Authenticators that do not supply groups, includin
 select the non-member branch of group-based policies, which may be unrestricted if the policy allows
 it. The referenced group must still exist in Gravitino; an unknown group or an unresolved identity
 causes the load-table request to fail.
+
+`is_role_member` does not depend on the authenticator: role grants are read from Gravitino for the
+metalake the request addresses, on every load-table request. Dropping a role that a policy still
+names makes every load of the tables that policy applies to fail until the policy is changed, so
+change the policy first.
 
 When the experimental Iceberg REST read-restriction loader is enabled, load-table does not support
 names containing `.` in the metalake, catalog, schema, table, or top-level column path. The

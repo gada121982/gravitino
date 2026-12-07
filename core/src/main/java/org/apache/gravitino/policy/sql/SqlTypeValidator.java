@@ -93,6 +93,7 @@ final class SqlTypeValidator {
         case CURRENT_USER:
           return SqlType.STRING;
         case IS_GROUP_MEMBER:
+        case IS_ROLE_MEMBER:
         case IS_NAN:
           return SqlType.BOOLEAN;
         case YEAR:
@@ -162,6 +163,7 @@ final class SqlTypeValidator {
     SqlType type = naturalType(arg);
     switch (node.function()) {
       case IS_GROUP_MEMBER:
+      case IS_ROLE_MEMBER:
         require(
             arg instanceof Literal
                 && ((Literal) arg).literalType() == LiteralType.STRING

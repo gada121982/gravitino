@@ -43,6 +43,8 @@ class TestRestrictedSqlExpressionParser {
         "() RETURNS BOOLEAN -> NULL",
         "() returns boolean -> current_user() = 'O''Brien'",
         "() RETURNS BOOLEAN -> is_group_member('auditors')",
+        "() RETURNS BOOLEAN -> is_role_member('analyst')",
+        "() RETURNS BOOLEAN -> IS_ROLE_MEMBER('analyst') AND NOT is_group_member('auditors')",
         "() RETURNS BOOLEAN -> NOT NULL OR FALSE AND TRUE",
         "() RETURNS BOOLEAN -> 1.0 = 1",
         "() RETURNS BOOLEAN -> NULL = NULL",
@@ -97,6 +99,7 @@ class TestRestrictedSqlExpressionParser {
                 "sha256_query_local(value)",
                 "show_last_4(mask_alphanum(value))",
                 "CASE WHEN is_group_member('auditors') THEN show_last_4(value) ELSE NULL END",
+                "CASE WHEN is_role_member('analyst') THEN value ELSE show_last_4(value) END",
                 "CASE WHEN value IS NULL THEN NULL ELSE 'XXXXXXXX' END",
                 "CASE CURRENT_USER() WHEN 'alice' THEN value END")
             .map(body -> "(value STRING) RETURNS STRING -> " + body);
@@ -159,6 +162,11 @@ class TestRestrictedSqlExpressionParser {
             "unknown_function()",
             "is_group_member(CURRENT_USER())",
             "is_group_member('')",
+            "is_role_member(CURRENT_USER())",
+            "is_role_member('')",
+            "is_role_member()",
+            "is_role_member('analyst', 'finance')",
+            "is_role_member('analyst') = 'analyst'",
             "user_attribute('') IS NULL",
             "user_attribute('region') IS NULL",
             "CURRENT_USER() = user_attribute('name')",

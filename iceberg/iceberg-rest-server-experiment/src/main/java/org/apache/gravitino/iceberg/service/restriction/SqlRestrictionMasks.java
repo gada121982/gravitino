@@ -183,6 +183,7 @@ final class SqlRestrictionMasks {
       switch (call.function()) {
         case CURRENT_USER:
         case IS_GROUP_MEMBER:
+        case IS_ROLE_MEMBER:
         case MASK_TO_FIXED_VALUE:
           return false;
         case REPLACE_WITH_NULL:

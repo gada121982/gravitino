@@ -35,6 +35,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -45,7 +46,11 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AccessControlDispatcher;
 import org.apache.gravitino.authorization.Group;
+import org.apache.gravitino.authorization.Role;
+import org.apache.gravitino.authorization.User;
 import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
+import org.apache.gravitino.exceptions.NoSuchRoleException;
+import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.iceberg.service.provider.IcebergConfigProvider;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
@@ -539,6 +544,138 @@ public class TestExperimentalIcebergReadRestrictionLoader {
 
     assertEquals(Optional.of(false), nonMember);
     assertFalse(inconsistent.isPresent());
+  }
+
+  @Test
+  void testRoleMembershipUsesRolesGrantedDirectlyToTheUser() throws Exception {
+    AccessControlDispatcher dispatcher = mock(AccessControlDispatcher.class);
+    when(dispatcher.getRole(METALAKE, "analyst")).thenReturn(mock(Role.class));
+    when(dispatcher.getRole(METALAKE, "finance")).thenReturn(mock(Role.class));
+    when(dispatcher.getRole(METALAKE, "dropped"))
+        .thenThrow(new NoSuchRoleException("Role %s does not exist", "dropped"));
+    User alice = mock(User.class);
+    when(alice.roles()).thenReturn(Arrays.asList("analyst", "other"));
+    when(dispatcher.getUser(METALAKE, "alice")).thenReturn(alice);
+
+    PrincipalUtils.doAs(
+        new UserPrincipal("alice"),
+        () -> {
+          IcebergReadRestrictionConverter.BindingContext bindingContext =
+              new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                  "alice", METALAKE, dispatcher);
+          assertEquals(Optional.of(true), bindingContext.roleMembership("analyst"));
+          assertEquals(Optional.of(false), bindingContext.roleMembership("finance"));
+          assertFalse(bindingContext.roleMembership("dropped").isPresent());
+          assertEquals(Optional.of(true), bindingContext.roleMembership("analyst"));
+          return null;
+        });
+
+    // One user lookup per request, one role lookup per distinct role.
+    verify(dispatcher, times(1)).getUser(METALAKE, "alice");
+    verify(dispatcher, times(1)).getRole(METALAKE, "analyst");
+    // Roles are read from Gravitino, not from the groups of the authenticated principal.
+    verify(dispatcher, times(0)).getGroup(any(), any());
+  }
+
+  @Test
+  void testUnresolvedRoleLookupDoesNotBecomeNonMembership() throws Exception {
+    AccessControlDispatcher unknownUser = mock(AccessControlDispatcher.class);
+    when(unknownUser.getRole(METALAKE, "analyst")).thenReturn(mock(Role.class));
+    when(unknownUser.getUser(METALAKE, "alice"))
+        .thenThrow(new NoSuchUserException("User %s does not exist", "alice"));
+
+    AccessControlDispatcher failing = mock(AccessControlDispatcher.class);
+    when(failing.getRole(METALAKE, "analyst")).thenThrow(new IllegalStateException("store down"));
+
+    PrincipalUtils.doAs(
+        new UserPrincipal("alice"),
+        () -> {
+          assertFalse(
+              new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                      "alice", METALAKE, unknownUser)
+                  .roleMembership("analyst")
+                  .isPresent());
+          assertFalse(
+              new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                      "alice", METALAKE, failing)
+                  .roleMembership("analyst")
+                  .isPresent());
+          assertFalse(
+              new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                      "alice", METALAKE, null)
+                  .roleMembership("analyst")
+                  .isPresent());
+          return null;
+        });
+  }
+
+  @Test
+  void testRolePolicySelectsBranchAndUnknownRoleFailsLoad() throws Exception {
+    AccessControlDispatcher dispatcher = mock(AccessControlDispatcher.class);
+    when(dispatcher.getRole(METALAKE, "analyst")).thenReturn(mock(Role.class));
+    when(dispatcher.getRole(METALAKE, "dropped"))
+        .thenThrow(new NoSuchRoleException("Role %s does not exist", "dropped"));
+    User alice = mock(User.class);
+    when(alice.roles()).thenReturn(Collections.singletonList("analyst"));
+    when(dispatcher.getUser(METALAKE, "alice")).thenReturn(alice);
+    User bob = mock(User.class);
+    when(bob.roles()).thenReturn(Collections.emptyList());
+    when(dispatcher.getUser(METALAKE, "bob")).thenReturn(bob);
+
+    String filter =
+        "(owner STRING) RETURNS BOOLEAN -> CASE WHEN is_role_member('analyst') THEN TRUE ELSE owner = CURRENT_USER() END";
+    String mask =
+        "(value STRING) RETURNS STRING -> CASE WHEN is_role_member('analyst') THEN value ELSE show_last_4(value) END";
+
+    PrincipalUtils.doAs(
+        new UserPrincipal("alice"),
+        () -> {
+          ReadRestrictions member =
+              ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                  new PolicyEntity[] {rowPolicy(1, "by_role", filter)},
+                  Collections.singletonMap(
+                      2, new PolicyEntity[] {maskPolicy(2, "mask_by_role", mask)}),
+                  SCHEMA,
+                  new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                      "alice", METALAKE, dispatcher));
+          assertTrue(member.isEmpty());
+          return null;
+        });
+
+    PrincipalUtils.doAs(
+        new UserPrincipal("bob"),
+        () -> {
+          ReadRestrictions nonMember =
+              ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                  new PolicyEntity[] {rowPolicy(1, "by_role", filter)},
+                  Collections.singletonMap(
+                      2, new PolicyEntity[] {maskPolicy(2, "mask_by_role", mask)}),
+                  SCHEMA,
+                  new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                      "bob", METALAKE, dispatcher));
+          assertNotNull(nonMember.rowFilter());
+          assertFalse(nonMember.isEmpty());
+
+          IllegalStateException exception =
+              assertThrows(
+                  IllegalStateException.class,
+                  () ->
+                      ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                          new PolicyEntity[] {
+                            rowPolicy(
+                                3,
+                                "by_dropped_role",
+                                "() RETURNS BOOLEAN -> is_role_member('dropped')")
+                          },
+                          Collections.emptyMap(),
+                          SCHEMA,
+                          new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                              "bob", METALAKE, dispatcher)));
+          assertEquals(
+              "Unable to resolve read restrictions for the requested table",
+              exception.getMessage());
+          return null;
+        });
   }
 
   @Test

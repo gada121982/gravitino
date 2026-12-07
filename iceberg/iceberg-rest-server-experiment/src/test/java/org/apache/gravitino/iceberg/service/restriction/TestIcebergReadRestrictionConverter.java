@@ -308,6 +308,74 @@ public class TestIcebergReadRestrictionConverter {
   }
 
   @Test
+  void testRoleMembershipSelectsBranch() {
+    AtomicInteger lookups = new AtomicInteger();
+    Assertions.assertTrue(
+        convert("", "is_role_member('analyst')", roleContext(lookups, Optional.of(true)))
+            .isEmpty());
+    Assertions.assertFalse(
+        convert("", "is_role_member('analyst')", roleContext(lookups, Optional.of(false)))
+            .isEmpty());
+    Assertions.assertTrue(
+        convert(
+                "region STRING",
+                "CASE WHEN is_role_member('analyst') THEN TRUE ELSE region = CURRENT_USER() END",
+                roleContext(lookups, Optional.of(true)))
+            .isEmpty());
+    Assertions.assertFalse(
+        convert(
+                "region STRING",
+                "CASE WHEN is_role_member('analyst') THEN TRUE ELSE region = CURRENT_USER() END",
+                roleContext(lookups, Optional.of(false)))
+            .isEmpty());
+  }
+
+  @Test
+  void testRoleLookupIsSharedAndSkippedForUnselectedBranches() {
+    AtomicInteger lookups = new AtomicInteger();
+    BindingContext member = roleContext(lookups, Optional.of(true));
+    SqlDefinition filter =
+        parse(
+            "region STRING",
+            "is_role_member('analyst') AND region = 'US' AND is_role_member('analyst')");
+    SqlDefinition mask =
+        mask("STRING", "CASE WHEN is_role_member('analyst') THEN value ELSE NULL END");
+    IcebergReadRestrictionConverter.convert(
+        Optional.of(filter), Collections.singletonMap(2, mask), SCHEMA, member);
+    Assertions.assertEquals(1, lookups.get());
+
+    AtomicInteger skipped = new AtomicInteger();
+    Assertions.assertTrue(
+        convert(
+                "",
+                "CASE WHEN TRUE THEN TRUE WHEN is_role_member('missing') THEN FALSE END",
+                roleContext(skipped, Optional.empty()))
+            .isEmpty());
+    Assertions.assertEquals(0, skipped.get());
+  }
+
+  @Test
+  void testUnresolvedRoleFailsBinding() {
+    // A context that does not implement role lookups must not select the non-member branch.
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> filter("", "is_role_member('unknown')"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            convert(
+                "",
+                "is_role_member('unknown')",
+                roleContext(new AtomicInteger(), Optional.empty())));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            convert(
+                "",
+                "FALSE OR is_role_member('unknown')",
+                roleContext(new AtomicInteger(), Optional.empty())));
+  }
+
+  @Test
   void testExactDeclarationBindingAndAmbiguity() {
     for (String params :
         Arrays.asList(
@@ -673,6 +741,26 @@ public class TestIcebergReadRestrictionConverter {
       @Override
       public Optional<Boolean> groupMembership(String group) {
         return Optional.empty();
+      }
+    };
+  }
+
+  private static BindingContext roleContext(AtomicInteger lookups, Optional<Boolean> membership) {
+    return new BindingContext() {
+      @Override
+      public String sessionUser() {
+        return "alice";
+      }
+
+      @Override
+      public Optional<Boolean> groupMembership(String group) {
+        return Optional.empty();
+      }
+
+      @Override
+      public Optional<Boolean> roleMembership(String role) {
+        lookups.incrementAndGet();
+        return membership;
       }
     };
   }

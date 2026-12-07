@@ -51,6 +51,20 @@ public final class IcebergReadRestrictionConverter {
      * @return membership, or empty when the group or identity could not be resolved
      */
     Optional<Boolean> groupMembership(String group);
+
+    /**
+     * Resolves whether a role of the current metalake is granted directly to the effective user.
+     * Roles the user holds only through a group are not counted.
+     *
+     * <p>The default cannot resolve any role, so a policy that calls {@code is_role_member} fails
+     * conversion instead of silently selecting a branch.
+     *
+     * @param role exact role name
+     * @return membership, or empty when the role or identity could not be resolved
+     */
+    default Optional<Boolean> roleMembership(String role) {
+      return Optional.empty();
+    }
   }
 
   /**

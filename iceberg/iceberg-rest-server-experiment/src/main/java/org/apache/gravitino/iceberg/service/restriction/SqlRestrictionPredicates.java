@@ -402,7 +402,9 @@ final class SqlRestrictionPredicates {
     }
     if (expression instanceof FunctionCall) {
       SqlFunction function = ((FunctionCall) expression).function();
-      return function == SqlFunction.IS_GROUP_MEMBER || function == SqlFunction.IS_NAN;
+      return function == SqlFunction.IS_GROUP_MEMBER
+          || function == SqlFunction.IS_ROLE_MEMBER
+          || function == SqlFunction.IS_NAN;
     }
     return expression instanceof LogicalExpression
         || expression instanceof Not
