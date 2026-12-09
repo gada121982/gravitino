@@ -42,6 +42,7 @@ import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.iceberg.common.ops.RegisterTableRequestWithMetadata;
 import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
 import org.apache.gravitino.iceberg.service.IcebergCatalogWrapperManager;
@@ -92,8 +93,12 @@ class TestRegisterTableAuthzHandler {
   private static final String META_LOC = "file:/warehouse/other/secret/metadata/v1.metadata.json";
   private static final String TABLE_LOC = "file:/warehouse/other/secret";
   private static final String PROCEEDED = "PROCEEDED";
+  // A metalake other than the one the server is configured with, as with a metalake per workspace.
+  private static final String OTHER_METALAKE = "other_metalake";
+  private static final String OTHER_PREFIX = OTHER_METALAKE + "." + CATALOG;
 
   private CatalogWrapperForREST catalogWrapper;
+  private IcebergCatalogWrapperManager wrapperManager;
   private GravitinoAuthorizer authorizer;
   private IcebergMetadataAuthorizationMethodInterceptor interceptor;
   private MockedStatic<PrincipalUtils> principalUtils;
@@ -107,8 +112,12 @@ class TestRegisterTableAuthzHandler {
     stubEmptyCatalog();
     when(catalogWrapper.loadTableMetadataFromLocation(any())).thenReturn(tableMetadata());
 
-    IcebergCatalogWrapperManager wrapperManager = mock(IcebergCatalogWrapperManager.class);
-    when(wrapperManager.getCatalogWrapper(CATALOG)).thenReturn(catalogWrapper);
+    wrapperManager = mock(IcebergCatalogWrapperManager.class);
+    // The lookup key carries the metalake; a bare prefix addresses the configured metalake.
+    when(wrapperManager.getCatalogWrapper(METALAKE + "." + CATALOG)).thenReturn(catalogWrapper);
+    // The same catalog name in the configured metalake must never serve another metalake.
+    when(wrapperManager.getCatalogWrapper(CATALOG))
+        .thenThrow(new NoSuchCatalogException("Couldn't find Iceberg configuration for catalog"));
 
     IcebergConfigProvider configProvider = mock(IcebergConfigProvider.class);
     when(configProvider.getMetalakeName()).thenReturn(METALAKE);
@@ -396,6 +405,52 @@ class TestRegisterTableAuthzHandler {
     assertEquals(PROCEEDED, interceptor.invoke(locationUpdateInvocation(staged)));
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testCreateWithLocationLooksUpTheCatalogInTheRequestMetalake(boolean staged)
+      throws Throwable {
+    when(wrapperManager.getCatalogWrapper(OTHER_PREFIX)).thenReturn(catalogWrapper);
+    allow(Privilege.Name.USE_CATALOG, Privilege.Name.USE_SCHEMA, Privilege.Name.CREATE_TABLE);
+    MethodInvocation invocation = createInvocation(OTHER_PREFIX + "/", staged, TABLE_LOC + "/data");
+    assertEquals(PROCEEDED, interceptor.invoke(invocation));
+    verify(wrapperManager).getCatalogWrapper(OTHER_PREFIX);
+    verify(wrapperManager, never()).getCatalogWrapper(CATALOG);
+    verify(wrapperManager, never()).getCatalogWrapper(METALAKE + "." + CATALOG);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testSetLocationLooksUpTheCatalogInTheRequestMetalake(boolean staged) throws Throwable {
+    when(wrapperManager.getCatalogWrapper(OTHER_PREFIX)).thenReturn(catalogWrapper);
+    allow(
+        Privilege.Name.USE_CATALOG,
+        Privilege.Name.USE_SCHEMA,
+        Privilege.Name.CREATE_TABLE,
+        Privilege.Name.MODIFY_TABLE);
+    MethodInvocation invocation = locationUpdateInvocation(OTHER_PREFIX + "/", staged);
+    assertEquals(PROCEEDED, interceptor.invoke(invocation));
+    verify(wrapperManager).getCatalogWrapper(OTHER_PREFIX);
+    verify(wrapperManager, never()).getCatalogWrapper(CATALOG);
+    verify(wrapperManager, never()).getCatalogWrapper(METALAKE + "." + CATALOG);
+  }
+
+  @Test
+  void testRegisterLooksUpTheCatalogInTheRequestMetalake() throws Throwable {
+    when(wrapperManager.getCatalogWrapper(OTHER_PREFIX)).thenReturn(catalogWrapper);
+    allow(Privilege.Name.USE_CATALOG, Privilege.Name.USE_SCHEMA, Privilege.Name.CREATE_TABLE);
+    RegisterTableRequest request =
+        ImmutableRegisterTableRequest.builder()
+            .name("copy")
+            .metadataLocation(META_LOC)
+            .overwrite(false)
+            .build();
+    MethodInvocation invocation = registerInvocationWithRequest(OTHER_PREFIX + "/", request);
+    assertEquals(PROCEEDED, interceptor.invoke(invocation));
+    verify(wrapperManager).getCatalogWrapper(OTHER_PREFIX);
+    verify(wrapperManager, never()).getCatalogWrapper(CATALOG);
+    verify(wrapperManager, never()).getCatalogWrapper(METALAKE + "." + CATALOG);
+  }
+
   @Test
   void testRegisterRetainsAuthorizedSnapshotForExecution() throws Throwable {
     allow(Privilege.Name.USE_CATALOG, Privilege.Name.USE_SCHEMA, Privilege.Name.CREATE_TABLE);
@@ -410,6 +465,11 @@ class TestRegisterTableAuthzHandler {
   }
 
   private MethodInvocation createInvocation(boolean staged, String location) throws Throwable {
+    return createInvocation(CATALOG + "/", staged, location);
+  }
+
+  private MethodInvocation createInvocation(String prefix, boolean staged, String location)
+      throws Throwable {
     CreateTableRequest.Builder builder =
         CreateTableRequest.builder().withName("copy").withSchema(tableMetadata().schema());
     if (location != null) builder.withLocation(location);
@@ -426,12 +486,17 @@ class TestRegisterTableAuthzHandler {
     MethodInvocation invocation = mock(MethodInvocation.class);
     when(invocation.getMethod()).thenReturn(method);
     when(invocation.getArguments())
-        .thenReturn(new Object[] {CATALOG + "/", SCHEMA, builder.build(), null, null, null});
+        .thenReturn(new Object[] {prefix, SCHEMA, builder.build(), null, null, null});
     when(invocation.proceed()).thenReturn(PROCEEDED);
     return invocation;
   }
 
   private MethodInvocation locationUpdateInvocation(boolean staged) throws Throwable {
+    return locationUpdateInvocation(CATALOG + "/", staged);
+  }
+
+  private MethodInvocation locationUpdateInvocation(String prefix, boolean staged)
+      throws Throwable {
     UpdateTableRequest request =
         new UpdateTableRequest(
             staged ? List.of(new UpdateRequirement.AssertTableDoesNotExist()) : List.of(),
@@ -448,7 +513,7 @@ class TestRegisterTableAuthzHandler {
     MethodInvocation invocation = mock(MethodInvocation.class);
     when(invocation.getMethod()).thenReturn(method);
     when(invocation.getArguments())
-        .thenReturn(new Object[] {CATALOG + "/", SCHEMA, "copy", request, null, null});
+        .thenReturn(new Object[] {prefix, SCHEMA, "copy", request, null, null});
     when(invocation.proceed()).thenReturn(PROCEEDED);
     return invocation;
   }
@@ -466,6 +531,11 @@ class TestRegisterTableAuthzHandler {
 
   private MethodInvocation registerInvocationWithRequest(RegisterTableRequest request)
       throws Throwable {
+    return registerInvocationWithRequest(CATALOG + "/", request);
+  }
+
+  private MethodInvocation registerInvocationWithRequest(
+      String prefix, RegisterTableRequest request) throws Throwable {
     Method method =
         IcebergNamespaceOperations.class.getMethod(
             "registerTable",
@@ -478,7 +548,7 @@ class TestRegisterTableAuthzHandler {
     MethodInvocation invocation = mock(MethodInvocation.class);
     when(invocation.getMethod()).thenReturn(method);
     when(invocation.getArguments())
-        .thenReturn(new Object[] {CATALOG + "/", SCHEMA, request, null, null, null});
+        .thenReturn(new Object[] {prefix, SCHEMA, request, null, null, null});
     when(invocation.proceed()).thenReturn(PROCEEDED);
     return invocation;
   }

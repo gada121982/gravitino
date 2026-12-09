@@ -32,7 +32,6 @@ import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.iceberg.common.ops.RegisterTableRequestWithMetadata;
 import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
-import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.iceberg.service.dispatcher.RegisterTableSourceResolver;
 import org.apache.gravitino.server.authorization.annotations.IcebergAuthorizationMetadata;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
@@ -131,7 +130,7 @@ public class RegisterTableAuthzHandler implements AuthorizationHandler {
         EntityType.TABLE, NameIdentifierUtil.ofTable(metalakeName, catalog, schema, tableName));
 
     requireCanAccessDestination(nameIdentifierMap, request.overwrite());
-    authorizeMetadataSources(nameIdentifierMap, catalog, schema, tableName, request);
+    authorizeMetadataSources(nameIdentifierMap, schema, tableName, request);
   }
 
   @Override
@@ -167,12 +166,11 @@ public class RegisterTableAuthzHandler implements AuthorizationHandler {
 
   private void authorizeMetadataSources(
       Map<EntityType, NameIdentifier> identifiers,
-      String catalog,
       String schema,
       String tableName,
       RegisterTableRequest request) {
     CatalogWrapperForREST catalogWrapper =
-        IcebergRESTServerContext.getInstance().catalogWrapperManager().getCatalogWrapper(catalog);
+        IcebergTableLocationAuthzHelper.catalogWrapper(identifiers);
     TableMetadata metadata =
         catalogWrapper.loadTableMetadataFromLocation(request.metadataLocation());
     Namespace targetNamespace = Namespace.of(SCHEMA_SPLIT.split(schema, -1));

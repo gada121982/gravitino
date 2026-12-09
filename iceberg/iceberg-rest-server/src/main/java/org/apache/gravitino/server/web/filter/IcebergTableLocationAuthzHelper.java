@@ -29,6 +29,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
+import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.iceberg.service.dispatcher.RegisterTableSourceResolver;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
@@ -54,12 +55,23 @@ final class IcebergTableLocationAuthzHelper {
             Optional.of(type.name()));
   }
 
+  /**
+   * Resolves the catalog wrapper of the destination. The wrapper is keyed by the raw Iceberg REST
+   * prefix, so the metalake must be carried along: the catalog name on its own would resolve
+   * against the server's fallback metalake instead of the one the request addressed.
+   */
+  static CatalogWrapperForREST catalogWrapper(Map<EntityType, NameIdentifier> identifiers) {
+    return IcebergRESTServerContext.getInstance()
+        .catalogWrapperManager()
+        .getCatalogWrapper(
+            IcebergRESTUtils.qualifiedCatalogPrefix(
+                identifiers.get(EntityType.METALAKE).name(),
+                identifiers.get(EntityType.CATALOG).name()));
+  }
+
   static void authorizeLocation(
       Map<EntityType, NameIdentifier> identifiers, String name, String location) {
-    CatalogWrapperForREST wrapper =
-        IcebergRESTServerContext.getInstance()
-            .catalogWrapperManager()
-            .getCatalogWrapper(identifiers.get(EntityType.CATALOG).name());
+    CatalogWrapperForREST wrapper = catalogWrapper(identifiers);
     TableIdentifier target =
         TableIdentifier.of(
             Namespace.of(SCHEMA_SPLIT.split(identifiers.get(EntityType.SCHEMA).name(), -1)), name);
