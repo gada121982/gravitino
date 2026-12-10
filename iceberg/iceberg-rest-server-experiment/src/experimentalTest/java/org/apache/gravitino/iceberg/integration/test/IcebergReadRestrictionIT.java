@@ -856,7 +856,7 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
             RuntimeException.class, () -> sql("SELECT col_1, col_2 FROM %s", tableName));
     for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
       if (cause.getMessage() != null
-          && cause.getMessage().contains("Unable to resolve read restrictions")) {
+          && cause.getMessage().contains("Cannot apply read restrictions")) {
         return;
       }
     }

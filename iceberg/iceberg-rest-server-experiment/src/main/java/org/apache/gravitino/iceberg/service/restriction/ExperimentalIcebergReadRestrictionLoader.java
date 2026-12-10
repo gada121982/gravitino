@@ -20,6 +20,7 @@ package org.apache.gravitino.iceberg.service.restriction;
 
 import java.security.Principal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -28,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
@@ -66,6 +69,8 @@ public final class ExperimentalIcebergReadRestrictionLoader
     implements IcebergReadRestrictionLoader {
   private static final Logger LOG =
       LoggerFactory.getLogger(ExperimentalIcebergReadRestrictionLoader.class);
+  private static final String OWN_PACKAGE =
+      ExperimentalIcebergReadRestrictionLoader.class.getPackage().getName() + ".";
 
   /** Creates the service-loaded read-restriction loader. */
   public ExperimentalIcebergReadRestrictionLoader() {}
@@ -170,6 +175,17 @@ public final class ExperimentalIcebergReadRestrictionLoader
     try {
       return resolve(tablePolicies, columnPolicies, schema, bindingContext);
     } catch (RuntimeException exception) {
+      String reason = ownReason(exception);
+      if (reason != null) {
+        // A policy that cannot be applied to this table is a mistake in the policy, not a server
+        // fault. Keep the exception type and the reason: the load is then answered with 400,
+        // which tells the reader which policy to have fixed, and which Iceberg REST clients do
+        // not retry the way they retry a 5xx. The cause is logged, not chained, because the error
+        // response may carry the stack trace and a parser message can quote the expression.
+        LOG.warn("Cannot apply Iceberg read restrictions", exception);
+        throw new IllegalArgumentException(
+            "Cannot apply read restrictions to the requested table: " + reason);
+      }
       LOG.error("Failed to resolve Iceberg read restrictions", exception);
       throw new IllegalStateException(
           "Unable to resolve read restrictions for the requested table");
@@ -181,24 +197,40 @@ public final class ExperimentalIcebergReadRestrictionLoader
       Schema schema,
       IcebergReadRestrictionConverter.BindingContext bindingContext) {
     Map<String, SqlDefinition> distinct = new LinkedHashMap<>();
+    Map<String, String> policyNames = new LinkedHashMap<>();
     for (PolicyEntity policy : policies) {
       if (policy.policyType() != Policy.BuiltInType.ROW_FILTER) {
         continue;
       }
-      SqlDefinition program =
-          RestrictedSqlExpressionParserFacade.parseRowFilter(
-              ((RowFilterContent) policy.content()).expression());
-      ReadRestrictions resolved =
-          IcebergReadRestrictionConverter.convert(
-              Optional.of(program), Collections.emptyMap(), schema, bindingContext);
+      String target = "Row-filter policy '" + policy.name() + "'";
+      SqlDefinition program;
+      try {
+        program =
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                ((RowFilterContent) policy.content()).expression());
+      } catch (IllegalArgumentException exception) {
+        throw invalidExpression(target, exception);
+      }
+      ReadRestrictions resolved;
+      try {
+        resolved =
+            IcebergReadRestrictionConverter.convert(
+                Optional.of(program), Collections.emptyMap(), schema, bindingContext);
+      } catch (IllegalArgumentException exception) {
+        throw notApplicable(target, exception);
+      }
       if (resolved.isEmpty()) {
         continue;
       }
-      distinct.putIfAbsent(ReadRestrictionsParser.toJson(resolved), program);
+      String signature = ReadRestrictionsParser.toJson(resolved);
+      distinct.putIfAbsent(signature, program);
+      policyNames.putIfAbsent(signature, policy.name());
     }
     if (distinct.size() > 1) {
       throw new IllegalArgumentException(
-          "Conflicting row-filter policies apply to the requested table; only one distinct effective row-filter is supported");
+          "Conflicting row-filter policies apply to the requested table: "
+              + quoted(policyNames.values())
+              + "; only one distinct effective row-filter is supported");
     }
     return distinct.values().stream().findFirst();
   }
@@ -212,31 +244,97 @@ public final class ExperimentalIcebergReadRestrictionLoader
     Collections.sort(fieldIds);
     for (Integer fieldId : fieldIds) {
       Map<String, SqlDefinition> distinct = new LinkedHashMap<>();
+      Map<String, String> policyNames = new LinkedHashMap<>();
       for (PolicyEntity policy : policiesByField.get(fieldId)) {
         if (policy.policyType() != Policy.BuiltInType.COLUMN_MASK) {
           continue;
         }
-        SqlDefinition program =
-            RestrictedSqlExpressionParserFacade.parseColumnMask(
-                ((ColumnMaskContent) policy.content()).expression());
-        ReadRestrictions resolved =
-            IcebergReadRestrictionConverter.convert(
-                Optional.empty(),
-                Collections.singletonMap(fieldId, program),
-                schema,
-                bindingContext);
+        String target = "Column-mask policy '" + policy.name() + "' on " + column(schema, fieldId);
+        SqlDefinition program;
+        try {
+          program =
+              RestrictedSqlExpressionParserFacade.parseColumnMask(
+                  ((ColumnMaskContent) policy.content()).expression());
+        } catch (IllegalArgumentException exception) {
+          throw invalidExpression(target, exception);
+        }
+        ReadRestrictions resolved;
+        try {
+          resolved =
+              IcebergReadRestrictionConverter.convert(
+                  Optional.empty(),
+                  Collections.singletonMap(fieldId, program),
+                  schema,
+                  bindingContext);
+        } catch (IllegalArgumentException exception) {
+          throw notApplicable(target, exception);
+        }
         if (resolved.isEmpty()) {
           continue;
         }
-        distinct.putIfAbsent(ReadRestrictionsParser.toJson(resolved), program);
+        String signature = ReadRestrictionsParser.toJson(resolved);
+        distinct.putIfAbsent(signature, program);
+        policyNames.putIfAbsent(signature, policy.name());
       }
       if (distinct.size() > 1) {
         throw new IllegalArgumentException(
-            "Conflicting column-mask policies apply to a requested table field");
+            "Conflicting column-mask policies apply to "
+                + column(schema, fieldId)
+                + ": "
+                + quoted(policyNames.values())
+                + "; only one distinct effective column-mask is supported per column");
       }
       distinct.values().stream().findFirst().ifPresent(mask -> resolvedMasks.put(fieldId, mask));
     }
     return resolvedMasks;
+  }
+
+  /**
+   * A policy whose stored expression no longer parses. The parser's message can quote the
+   * expression, so it is kept as the cause only and is not part of the reason.
+   */
+  private static IllegalArgumentException invalidExpression(
+      String target, IllegalArgumentException cause) {
+    return new IllegalArgumentException(
+        target + " cannot be applied: its expression is not valid restricted-sql-v1", cause);
+  }
+
+  /** A policy that parses but cannot be bound to this table or converted for it. */
+  private static IllegalArgumentException notApplicable(
+      String target, IllegalArgumentException cause) {
+    String reason = ownReason(cause);
+    return new IllegalArgumentException(
+        target
+            + " cannot be applied: "
+            + (reason == null ? "its expression cannot be applied to this table" : reason),
+        cause);
+  }
+
+  /**
+   * Returns the message of a failure that this package raised itself, or null for any other
+   * failure. Messages written here name policies, columns, types, functions and a role that cannot
+   * be resolved, never any other literal value of a policy expression. A failure raised elsewhere
+   * (the JDK, Iceberg, the store) can quote such a value or describe a server fault, so its message
+   * is never shown to the caller.
+   */
+  @Nullable
+  private static String ownReason(RuntimeException exception) {
+    if (exception.getClass() != IllegalArgumentException.class || exception.getMessage() == null) {
+      return null;
+    }
+    StackTraceElement[] trace = exception.getStackTrace();
+    return trace.length > 0 && trace[0].getClassName().startsWith(OWN_PACKAGE)
+        ? exception.getMessage()
+        : null;
+  }
+
+  private static String column(Schema schema, int fieldId) {
+    Types.NestedField field = schema.findField(fieldId);
+    return field == null ? "field " + fieldId : "column '" + field.name() + "'";
+  }
+
+  private static String quoted(Collection<String> names) {
+    return names.stream().map(name -> "'" + name + "'").collect(Collectors.joining(", "));
   }
 
   private static LoadTableResponse.Builder copyResponseBuilder(

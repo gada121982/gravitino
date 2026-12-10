@@ -343,14 +343,16 @@ public class TestExperimentalIcebergReadRestrictionLoader {
       policiesByField.put(fieldId, new PolicyEntity[] {mask});
     }
 
-    IllegalStateException exception =
+    IllegalArgumentException exception =
         assertThrows(
-            IllegalStateException.class,
+            IllegalArgumentException.class,
             () ->
                 ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
                     new PolicyEntity[0], policiesByField, SCHEMA, context("alice")));
     assertEquals(
-        "Unable to resolve read restrictions for the requested table", exception.getMessage());
+        "Cannot apply read restrictions to the requested table: Column-mask policy 'string_mask'"
+            + " on column 'id' cannot be applied: Declared SQL type does not match column id",
+        exception.getMessage());
   }
 
   @Test
@@ -429,7 +431,7 @@ public class TestExperimentalIcebergReadRestrictionLoader {
                 ExperimentalIcebergReadRestrictionLoader.resolve(
                     policies, Collections.emptyMap(), SCHEMA, context("alice")));
     assertEquals(
-        "Conflicting row-filter policies apply to the requested table; only one distinct effective row-filter is supported",
+        "Conflicting row-filter policies apply to the requested table: 'us', 'eu'; only one distinct effective row-filter is supported",
         exception.getMessage());
   }
 
@@ -462,7 +464,7 @@ public class TestExperimentalIcebergReadRestrictionLoader {
   }
 
   @Test
-  void testLoadErrorDoesNotExposePolicyContent() {
+  void testLoadErrorNamesPolicyAndReasonWithoutLiteralValues() {
     PolicyEntity[] policies =
         new PolicyEntity[] {
           rowPolicy(
@@ -471,12 +473,64 @@ public class TestExperimentalIcebergReadRestrictionLoader {
               "(secret_column STRING) RETURNS BOOLEAN -> secret_column = 'secret_value'")
         };
 
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                    policies, Collections.emptyMap(), SCHEMA, context("alice")));
+    assertEquals(
+        "Cannot apply read restrictions to the requested table: Row-filter policy 'secret_policy'"
+            + " cannot be applied: Cannot find top-level SQL parameter: SECRET_COLUMN",
+        exception.getMessage());
+    assertFalse(exception.getMessage().contains("secret_value"));
+    assertNull(exception.getCause());
+  }
+
+  @Test
+  void testLoadErrorDoesNotQuoteExpressionThatNoLongerParses() {
+    PolicyEntity[] policies =
+        new PolicyEntity[] {
+          rowPolicy(
+              1, "broken_policy", "(region STRING) RETURNS BOOLEAN -> region = = 'secret_value'")
+        };
+
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                    policies, Collections.emptyMap(), SCHEMA, context("alice")));
+    assertEquals(
+        "Cannot apply read restrictions to the requested table: Row-filter policy 'broken_policy'"
+            + " cannot be applied: its expression is not valid restricted-sql-v1",
+        exception.getMessage());
+    assertNull(exception.getCause());
+  }
+
+  @Test
+  void testLoadErrorStaysGenericForServerFaults() {
+    PolicyEntity[] policies =
+        new PolicyEntity[] {rowPolicy(1, "us", "(region STRING) RETURNS BOOLEAN -> region = 'US'")};
+    IcebergReadRestrictionConverter.BindingContext failing =
+        new IcebergReadRestrictionConverter.BindingContext() {
+          @Override
+          public String sessionUser() {
+            throw new IllegalStateException("store down");
+          }
+
+          @Override
+          public Optional<Boolean> groupMembership(String group) {
+            return Optional.empty();
+          }
+        };
+
     IllegalStateException exception =
         assertThrows(
             IllegalStateException.class,
             () ->
                 ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
-                    policies, Collections.emptyMap(), SCHEMA, context("alice")));
+                    policies, Collections.emptyMap(), SCHEMA, failing));
     assertEquals(
         "Unable to resolve read restrictions for the requested table", exception.getMessage());
     assertNull(exception.getCause());
@@ -656,9 +710,9 @@ public class TestExperimentalIcebergReadRestrictionLoader {
           assertNotNull(nonMember.rowFilter());
           assertFalse(nonMember.isEmpty());
 
-          IllegalStateException exception =
+          IllegalArgumentException exception =
               assertThrows(
-                  IllegalStateException.class,
+                  IllegalArgumentException.class,
                   () ->
                       ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
                           new PolicyEntity[] {
@@ -672,7 +726,9 @@ public class TestExperimentalIcebergReadRestrictionLoader {
                           new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
                               "bob", METALAKE, dispatcher)));
           assertEquals(
-              "Unable to resolve read restrictions for the requested table",
+              "Cannot apply read restrictions to the requested table: Row-filter policy"
+                  + " 'by_dropped_role' cannot be applied: Cannot resolve membership of role"
+                  + " 'dropped' for read restriction",
               exception.getMessage());
           return null;
         });
@@ -788,7 +844,9 @@ public class TestExperimentalIcebergReadRestrictionLoader {
             () ->
                 ExperimentalIcebergReadRestrictionLoader.resolve(
                     new PolicyEntity[0], policies, SCHEMA, context("alice")));
-    assertTrue(exception.getMessage().contains("Conflicting column-mask"));
+    assertEquals(
+        "Conflicting column-mask policies apply to column 'region': 'first', 'last'; only one distinct effective column-mask is supported per column",
+        exception.getMessage());
   }
 
   @Test
