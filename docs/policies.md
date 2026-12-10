@@ -323,11 +323,11 @@ HTTP 400 and a message that names the policy, the column for a column mask, and 
 example `Cannot apply read restrictions to the requested table: Column-mask policy 'mask_ts' on
 column 'created_at' cannot be applied: Declared SQL type does not match column created_at`, or the
 names of the conflicting policies. The message never contains the policy expression or its literal
-values, except the name of a role that `is_role_member` cannot resolve. Whoever may load the table
-therefore learns which policies apply to it when one of them is broken. Iceberg REST clients do not retry a 400, so the query fails at once instead of after the
-client's retries of a 5xx. Any other failure while resolving policies is still answered with HTTP
-500 and `Unable to resolve read restrictions for the requested table`; its cause is in the server
-log only.
+values; a role that `is_role_member` cannot resolve is named in the server log only. Whoever may
+load the table therefore learns which policies apply to it when one of them is broken. Iceberg
+REST clients do not retry a 400, so the query fails at once instead of after the client's retries
+of a 5xx. Any other failure while resolving policies is still answered with HTTP 500 and `Unable
+to resolve read restrictions for the requested table`; its cause is in the server log only.
 
 The current converter supports the following enforcement subset of the shared SQL grammar:
 

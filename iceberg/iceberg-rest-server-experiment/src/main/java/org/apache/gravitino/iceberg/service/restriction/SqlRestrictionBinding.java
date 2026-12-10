@@ -261,7 +261,7 @@ final class SqlRestrictionBinding {
             Optional<Boolean> result = delegate.roleMembership(key);
             if (result == null || !result.isPresent()) {
               throw new IllegalArgumentException(
-                  "Cannot resolve membership of role '" + key + "' for read restriction");
+                  "Cannot resolve role membership for read restriction");
             }
             return result.get();
           });

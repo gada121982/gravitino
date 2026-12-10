@@ -727,8 +727,8 @@ public class TestExperimentalIcebergReadRestrictionLoader {
                               "bob", METALAKE, dispatcher)));
           assertEquals(
               "Cannot apply read restrictions to the requested table: Row-filter policy"
-                  + " 'by_dropped_role' cannot be applied: Cannot resolve membership of role"
-                  + " 'dropped' for read restriction",
+                  + " 'by_dropped_role' cannot be applied: Cannot resolve role membership for"
+                  + " read restriction",
               exception.getMessage());
           return null;
         });

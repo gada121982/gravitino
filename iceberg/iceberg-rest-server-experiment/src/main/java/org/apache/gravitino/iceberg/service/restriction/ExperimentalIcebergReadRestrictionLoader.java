@@ -71,6 +71,8 @@ public final class ExperimentalIcebergReadRestrictionLoader
       LoggerFactory.getLogger(ExperimentalIcebergReadRestrictionLoader.class);
   private static final String OWN_PACKAGE =
       ExperimentalIcebergReadRestrictionLoader.class.getPackage().getName() + ".";
+  private static final String UNKNOWN_ROLE =
+      "Role {} named by a read-restriction policy does not exist in metalake {}";
 
   /** Creates the service-loaded read-restriction loader. */
   public ExperimentalIcebergReadRestrictionLoader() {}
@@ -312,10 +314,9 @@ public final class ExperimentalIcebergReadRestrictionLoader
 
   /**
    * Returns the message of a failure that this package raised itself, or null for any other
-   * failure. Messages written here name policies, columns, types, functions and a role that cannot
-   * be resolved, never any other literal value of a policy expression. A failure raised elsewhere
-   * (the JDK, Iceberg, the store) can quote such a value or describe a server fault, so its message
-   * is never shown to the caller.
+   * failure. Messages written here name policies, columns, types and functions, never literal
+   * values of a policy expression. A failure raised elsewhere (the JDK, Iceberg, the store) can
+   * quote such a value or describe a server fault, so its message is never shown to the caller.
    */
   @Nullable
   private static String ownReason(RuntimeException exception) {
@@ -417,11 +418,15 @@ public final class ExperimentalIcebergReadRestrictionLoader
       try {
         // An unknown role is unresolved, not FALSE: a policy naming a dropped or misspelled role
         // must fail the load instead of silently selecting the non-member branch.
+        // The caller is not told which role: its name is a literal of the policy expression. It
+        // is logged here so whoever owns the policy can find it.
         if (accessControlDispatcher.getRole(metalake, role) == null) {
+          LOG.warn(UNKNOWN_ROLE, role, metalake);
           return Optional.empty();
         }
         return grantedRoles().map(granted -> granted.contains(role));
       } catch (NoSuchRoleException exception) {
+        LOG.warn(UNKNOWN_ROLE, role, metalake);
         return Optional.empty();
       } catch (RuntimeException exception) {
         LOG.warn(
