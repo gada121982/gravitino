@@ -351,8 +351,69 @@ public class TestExperimentalIcebergReadRestrictionLoader {
                     new PolicyEntity[0], policiesByField, SCHEMA, context("alice")));
     assertEquals(
         "Cannot apply read restrictions to the requested table: Column-mask policy 'string_mask'"
-            + " on column 'id' cannot be applied: Declared SQL type does not match column id",
+            + " on column 'id' cannot be applied: Declared SQL type STRING does not match column"
+            + " id, which is INTEGER",
         exception.getMessage());
+  }
+
+  @Test
+  void testTypeMismatchNamesTheDeclaredAndTheColumnType() {
+    Schema schema =
+        new Schema(
+            Types.NestedField.optional(1, "value", Types.LongType.get()),
+            Types.NestedField.optional(2, "created_at", Types.TimestampType.withZone()),
+            Types.NestedField.optional(3, "region", Types.StringType.get()));
+
+    assertEquals(
+        "Cannot apply read restrictions to the requested table: Column-mask policy 'mask_string'"
+            + " on column 'value' cannot be applied: Declared SQL type STRING does not match"
+            + " column value, which is LONG",
+        maskLoadError(
+            schema, 1, "mask_string", "(value STRING) RETURNS STRING -> show_last_4(value)"));
+    assertEquals(
+        "Cannot apply read restrictions to the requested table: Column-mask policy 'mask_ts'"
+            + " on column 'created_at' cannot be applied: Declared SQL type TIMESTAMP does not"
+            + " match column created_at, which is TIMESTAMP WITH TIME ZONE",
+        maskLoadError(schema, 2, "mask_ts", "(value TIMESTAMP) RETURNS TIMESTAMP -> value"));
+
+    PolicyEntity[] rowPolicies =
+        new PolicyEntity[] {rowPolicy(1, "rf_long", "(region LONG) RETURNS BOOLEAN -> region = 1")};
+    IllegalArgumentException exception =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                    rowPolicies, Collections.emptyMap(), schema, context("alice")));
+    assertEquals(
+        "Cannot apply read restrictions to the requested table: Row-filter policy 'rf_long'"
+            + " cannot be applied: Declared SQL type LONG does not match column region, which is"
+            + " STRING",
+        exception.getMessage());
+  }
+
+  @Test
+  void testDeclarationNameUsesPolicyKeywords() {
+    assertEquals("LONG", SqlRestrictionLiterals.declarationName(Types.LongType.get()));
+    assertEquals(
+        "DECIMAL(10,2)", SqlRestrictionLiterals.declarationName(Types.DecimalType.of(10, 2)));
+    assertEquals(
+        "TIMESTAMP", SqlRestrictionLiterals.declarationName(Types.TimestampType.withoutZone()));
+    assertEquals(
+        "TIMESTAMP WITH TIME ZONE",
+        SqlRestrictionLiterals.declarationName(Types.TimestampType.withZone()));
+    // A type no policy can declare keeps its Iceberg name.
+    assertEquals("uuid", SqlRestrictionLiterals.declarationName(Types.UUIDType.get()));
+  }
+
+  private static String maskLoadError(Schema schema, int fieldId, String name, String expression) {
+    Map<Integer, PolicyEntity[]> policiesByField =
+        Collections.singletonMap(fieldId, new PolicyEntity[] {maskPolicy(1, name, expression)});
+    return assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                    new PolicyEntity[0], policiesByField, schema, context("alice")))
+        .getMessage();
   }
 
   @Test

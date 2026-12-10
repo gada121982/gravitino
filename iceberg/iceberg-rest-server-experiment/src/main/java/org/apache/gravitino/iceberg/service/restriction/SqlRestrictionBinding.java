@@ -71,13 +71,24 @@ final class SqlRestrictionBinding {
               : maskField;
       if (!SqlRestrictionLiterals.type(parameter.getValue()).equals(field.type())) {
         throw new IllegalArgumentException(
-            "Declared SQL type does not match column " + field.name());
+            "Declared SQL type "
+                + parameter.getValue()
+                + " does not match column "
+                + field.name()
+                + ", which is "
+                + SqlRestrictionLiterals.declarationName(field.type()));
       }
       inputs.put(parameter.getKey(), field);
     }
     if (maskField != null
         && !SqlRestrictionLiterals.type(definition.resultType()).equals(maskField.type())) {
-      throw new IllegalArgumentException("Mask result type does not match selected column");
+      throw new IllegalArgumentException(
+          "Mask result type "
+              + definition.resultType()
+              + " does not match column "
+              + maskField.name()
+              + ", which is "
+              + SqlRestrictionLiterals.declarationName(maskField.type()));
     }
     if (maskField == null && !definition.resultType().equals(SqlType.BOOLEAN)) {
       throw new IllegalArgumentException("Row filter must return BOOLEAN");

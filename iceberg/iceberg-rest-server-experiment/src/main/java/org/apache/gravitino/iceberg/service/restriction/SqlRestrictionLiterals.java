@@ -72,6 +72,46 @@ final class SqlRestrictionLiterals {
     }
   }
 
+  /**
+   * Names a column type the way a policy declares it, so a type mismatch tells the author what to
+   * write instead (an Iceberg {@code long} is {@code LONG}, a {@code timestamptz} is {@code
+   * TIMESTAMP WITH TIME ZONE}). A type a policy cannot declare keeps its Iceberg name.
+   *
+   * @param columnType the type of a table column
+   * @return the declaration keyword for the type, or its Iceberg name
+   */
+  static String declarationName(Type columnType) {
+    switch (columnType.typeId()) {
+      case BOOLEAN:
+        return "BOOLEAN";
+      case INTEGER:
+        return "INTEGER";
+      case LONG:
+        return "LONG";
+      case FLOAT:
+        return "FLOAT";
+      case DOUBLE:
+        return "DOUBLE";
+      case STRING:
+        return "STRING";
+      case BINARY:
+        return "BINARY";
+      case DATE:
+        return "DATE";
+      case TIME:
+        return "TIME";
+      case DECIMAL:
+        Types.DecimalType decimal = (Types.DecimalType) columnType;
+        return "DECIMAL(" + decimal.precision() + "," + decimal.scale() + ")";
+      case TIMESTAMP:
+        return ((Types.TimestampType) columnType).shouldAdjustToUTC()
+            ? "TIMESTAMP WITH TIME ZONE"
+            : "TIMESTAMP";
+      default:
+        return columnType.toString();
+    }
+  }
+
   @Nullable
   static Object value(Literal source, Type expected) {
     if (source.type() != null && !type(source.type()).equals(expected)) {
