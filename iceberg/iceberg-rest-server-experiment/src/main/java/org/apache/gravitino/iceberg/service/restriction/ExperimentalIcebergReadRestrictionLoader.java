@@ -163,10 +163,10 @@ public final class ExperimentalIcebergReadRestrictionLoader
       Map<Integer, PolicyEntity[]> columnPolicies,
       Schema schema,
       IcebergReadRestrictionConverter.BindingContext bindingContext) {
-    Optional<SqlDefinition> rowFilter = resolveRowFilter(tablePolicies, schema, bindingContext);
+    List<SqlDefinition> rowFilters = resolveRowFilters(tablePolicies, schema, bindingContext);
     Map<Integer, SqlDefinition> columnMasks =
         resolveColumnMasks(columnPolicies, schema, bindingContext);
-    return IcebergReadRestrictionConverter.convert(rowFilter, columnMasks, schema, bindingContext);
+    return IcebergReadRestrictionConverter.convert(rowFilters, columnMasks, schema, bindingContext);
   }
 
   static ReadRestrictions resolveForLoad(
@@ -194,12 +194,20 @@ public final class ExperimentalIcebergReadRestrictionLoader
     }
   }
 
-  private static Optional<SqlDefinition> resolveRowFilter(
+  /**
+   * Returns the distinct effective row filters of the table's row-filter policies, each bound to
+   * the request's identity. The converter combines them with AND: every policy is a separate
+   * constraint that a row must meet, so a second policy can only narrow what is read, never widen
+   * it. Two policies that are the same once bound count once, and a filter that binds to TRUE for
+   * this identity (for example {@code is_role_member} of a role the user holds) is left out.
+   * Filters whose conjunction keeps no row, such as {@code region = 'north'} and {@code region =
+   * 'south'}, read as an empty table rather than fail the load.
+   */
+  private static List<SqlDefinition> resolveRowFilters(
       PolicyEntity[] policies,
       Schema schema,
       IcebergReadRestrictionConverter.BindingContext bindingContext) {
     Map<String, SqlDefinition> distinct = new LinkedHashMap<>();
-    Map<String, String> policyNames = new LinkedHashMap<>();
     for (PolicyEntity policy : policies) {
       if (policy.policyType() != Policy.BuiltInType.ROW_FILTER) {
         continue;
@@ -224,17 +232,9 @@ public final class ExperimentalIcebergReadRestrictionLoader
       if (resolved.isEmpty()) {
         continue;
       }
-      String signature = ReadRestrictionsParser.toJson(resolved);
-      distinct.putIfAbsent(signature, program);
-      policyNames.putIfAbsent(signature, policy.name());
+      distinct.putIfAbsent(ReadRestrictionsParser.toJson(resolved), program);
     }
-    if (distinct.size() > 1) {
-      throw new IllegalArgumentException(
-          "Conflicting row-filter policies apply to the requested table: "
-              + quoted(policyNames.values())
-              + "; only one distinct effective row-filter is supported");
-    }
-    return distinct.values().stream().findFirst();
+    return new ArrayList<>(distinct.values());
   }
 
   private static Map<Integer, SqlDefinition> resolveColumnMasks(

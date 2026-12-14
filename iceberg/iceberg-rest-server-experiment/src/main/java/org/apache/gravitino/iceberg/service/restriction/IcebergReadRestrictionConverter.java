@@ -86,18 +86,50 @@ public final class IcebergReadRestrictionConverter {
       Schema schema,
       BindingContext context) {
     Objects.requireNonNull(rowFilter, "rowFilter cannot be null");
+    return convert(
+        rowFilter.map(Collections::singletonList).orElse(Collections.emptyList()),
+        columnMasks,
+        schema,
+        context);
+  }
+
+  /**
+   * Binds SQL policies to a trusted identity and concrete top-level schema fields, as {@link
+   * #convert(Optional, Map, Schema, BindingContext)} does, for any number of row filters. A row is
+   * retained only when every row filter retains it: the filters are combined with AND, so each
+   * additional filter can only narrow what is read. Filters that bind to TRUE drop out, and a
+   * filter that binds to FALSE makes the combined filter FALSE.
+   *
+   * @param rowFilters validated row-filter definitions; empty for none
+   * @param columnMasks validated mask definitions keyed by selected top-level field ID
+   * @param schema target Iceberg schema
+   * @param context trusted identity and group provider
+   * @return closed read restrictions with stable field IDs
+   * @throws IllegalArgumentException if binding or exact target translation is unavailable
+   */
+  public static ReadRestrictions convert(
+      List<SqlDefinition> rowFilters,
+      Map<Integer, SqlDefinition> columnMasks,
+      Schema schema,
+      BindingContext context) {
+    Objects.requireNonNull(rowFilters, "rowFilters cannot be null");
     Objects.requireNonNull(columnMasks, "columnMasks cannot be null");
     Objects.requireNonNull(schema, "schema cannot be null");
     SqlRestrictionBinding.Context snapshot = new SqlRestrictionBinding.Context(context);
-    Expression filter = null;
-    if (rowFilter.isPresent()) {
-      SqlDefinition definition = rowFilter.get();
+    List<Expression> conjuncts = new ArrayList<>(rowFilters.size());
+    for (SqlDefinition definition : rowFilters) {
+      Objects.requireNonNull(definition, "Row-filter definition cannot be null");
       SqlRestrictionBinding binding = new SqlRestrictionBinding(definition, schema, snapshot, null);
-      Expression converted =
-          new SqlRestrictionPredicates(binding).resolve(definition.body()).trueExpression();
-      converted = SqlRestrictionCanonicalizer.canonicalize(converted);
-      if (converted.op() != Expression.Operation.TRUE) {
-        filter = converted;
+      conjuncts.add(
+          new SqlRestrictionPredicates(binding).resolve(definition.body()).trueExpression());
+    }
+    Expression filter = null;
+    if (!conjuncts.isEmpty()) {
+      Expression combined =
+          SqlRestrictionCanonicalizer.canonicalize(
+              SqlRestrictionCanonicalizer.combine(true, conjuncts));
+      if (combined.op() != Expression.Operation.TRUE) {
+        filter = combined;
       }
     }
     List<Map.Entry<Integer, SqlDefinition>> ordered = new ArrayList<>(columnMasks.entrySet());

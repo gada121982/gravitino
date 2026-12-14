@@ -65,9 +65,15 @@ import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.iceberg.Labels;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
+import org.apache.iceberg.StructLike;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.expressions.And;
 import org.apache.iceberg.expressions.BoundLiteralPredicate;
+import org.apache.iceberg.expressions.BoundPredicate;
+import org.apache.iceberg.expressions.Expression;
+import org.apache.iceberg.expressions.ExpressionParser;
+import org.apache.iceberg.expressions.ExpressionVisitors;
 import org.apache.iceberg.rest.RemoteSigningConfig;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.restrictions.ReadRestrictions;
@@ -478,21 +484,125 @@ public class TestExperimentalIcebergReadRestrictionLoader {
   }
 
   @Test
-  void testRejectsDistinctRowFilters() {
+  void testCombinesDistinctRowFiltersWithAnd() {
     PolicyEntity[] policies =
         new PolicyEntity[] {
           rowPolicy(1, "us", "(region STRING) RETURNS BOOLEAN -> region = 'US'"),
-          rowPolicy(2, "eu", "(region STRING) RETURNS BOOLEAN -> region = 'EU'")
+          rowPolicy(2, "mine", "(owner STRING) RETURNS BOOLEAN -> owner = CURRENT_USER()")
+        };
+
+    Expression filter =
+        ExperimentalIcebergReadRestrictionLoader.resolve(
+                policies, Collections.emptyMap(), SCHEMA, context("alice"))
+            .rowFilter();
+
+    assertInstanceOf(And.class, filter);
+    assertTrue(retains(filter, row(1, "US", "alice")));
+    assertFalse(retains(filter, row(2, "US", "bob")));
+    assertFalse(retains(filter, row(3, "EU", "alice")));
+    // The combined filter does not depend on the order the policies are listed in.
+    PolicyEntity[] reversed = new PolicyEntity[] {policies[1], policies[0]};
+    assertEquals(
+        ExpressionParser.toJson(filter),
+        ExpressionParser.toJson(
+            ExperimentalIcebergReadRestrictionLoader.resolve(
+                    reversed, Collections.emptyMap(), SCHEMA, context("alice"))
+                .rowFilter()));
+  }
+
+  @Test
+  void testContradictoryRowFiltersReadNoRowsInsteadOfFailing() {
+    PolicyEntity[] policies =
+        new PolicyEntity[] {
+          rowPolicy(1, "north", "(region STRING) RETURNS BOOLEAN -> region = 'north'"),
+          rowPolicy(2, "south", "(region STRING) RETURNS BOOLEAN -> region = 'south'")
+        };
+
+    Expression filter =
+        ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                policies, Collections.emptyMap(), SCHEMA, context("alice"))
+            .rowFilter();
+
+    assertNotNull(filter);
+    assertFalse(retains(filter, row(1, "north", "alice")));
+    assertFalse(retains(filter, row(2, "south", "alice")));
+    assertFalse(retains(filter, row(3, null, "alice")));
+  }
+
+  @Test
+  void testRegionFilterAndRoleFilterCombineForMembersAndNonMembers() {
+    // Bug #38482: a row filter on the data and a row filter on the reader's role, on one table.
+    PolicyEntity[] policies =
+        new PolicyEntity[] {
+          rowPolicy(1, "rf_pol_row", "(region STRING) RETURNS BOOLEAN -> region = 'north'"),
+          rowPolicy(
+              2, "rf_pol_role", "(region STRING) RETURNS BOOLEAN -> is_role_member('rf_test_role')")
+        };
+
+    Expression member =
+        ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                policies,
+                Collections.emptyMap(),
+                SCHEMA,
+                roleContext("alice", Collections.singletonMap("rf_test_role", true)))
+            .rowFilter();
+    assertTrue(retains(member, row(1, "north", "alice")));
+    assertFalse(retains(member, row(2, "south", "alice")));
+    assertEquals(
+        ExpressionParser.toJson(
+            ExperimentalIcebergReadRestrictionLoader.resolve(
+                    new PolicyEntity[] {policies[0]},
+                    Collections.emptyMap(),
+                    SCHEMA,
+                    context("alice"))
+                .rowFilter()),
+        ExpressionParser.toJson(member));
+
+    Expression nonMember =
+        ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                policies,
+                Collections.emptyMap(),
+                SCHEMA,
+                roleContext("bob", Collections.singletonMap("rf_test_role", false)))
+            .rowFilter();
+    assertEquals(Expression.Operation.FALSE, nonMember.op());
+  }
+
+  @Test
+  void testSameRowFilterInTwoPoliciesCountsOnce() {
+    PolicyEntity[] policies =
+        new PolicyEntity[] {
+          rowPolicy(1, "north_a", "(region STRING) RETURNS BOOLEAN -> region = 'north'"),
+          rowPolicy(2, "north_b", "(region STRING) RETURNS BOOLEAN -> region = 'north'")
+        };
+
+    Expression filter =
+        ExperimentalIcebergReadRestrictionLoader.resolve(
+                policies, Collections.emptyMap(), SCHEMA, context("alice"))
+            .rowFilter();
+    assertInstanceOf(BoundLiteralPredicate.class, filter);
+  }
+
+  @Test
+  void testRowFilterThatCannotBeAppliedStillFailsAlongsideOthers() {
+    PolicyEntity[] policies =
+        new PolicyEntity[] {
+          rowPolicy(1, "north", "(region STRING) RETURNS BOOLEAN -> region = 'north'"),
+          rowPolicy(2, "wrong_type", "(region INTEGER) RETURNS BOOLEAN -> region = 1")
         };
 
     IllegalArgumentException exception =
         assertThrows(
             IllegalArgumentException.class,
             () ->
-                ExperimentalIcebergReadRestrictionLoader.resolve(
+                ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
                     policies, Collections.emptyMap(), SCHEMA, context("alice")));
-    assertEquals(
-        "Conflicting row-filter policies apply to the requested table: 'us', 'eu'; only one distinct effective row-filter is supported",
+    assertTrue(
+        exception
+            .getMessage()
+            .startsWith(
+                "Cannot apply read restrictions to the requested table: Row-filter policy"
+                    + " 'wrong_type' cannot be applied:"),
         exception.getMessage());
   }
 
@@ -920,6 +1030,82 @@ public class TestExperimentalIcebergReadRestrictionLoader {
             context("alice"));
 
     assertTrue(restrictions.isEmpty());
+  }
+
+  private static StructLike row(int id, String region, String owner) {
+    Object[] values = new Object[] {id, region, owner};
+    return new StructLike() {
+      @Override
+      public int size() {
+        return values.length;
+      }
+
+      @Override
+      public <T> T get(int pos, Class<T> type) {
+        return type.cast(values[pos]);
+      }
+
+      @Override
+      public <T> void set(int pos, T value) {
+        throw new UnsupportedOperationException();
+      }
+    };
+  }
+
+  private static boolean retains(Expression filter, StructLike row) {
+    return ExpressionVisitors.visit(
+        filter,
+        new ExpressionVisitors.ExpressionVisitor<Boolean>() {
+          @Override
+          public Boolean alwaysTrue() {
+            return true;
+          }
+
+          @Override
+          public Boolean alwaysFalse() {
+            return false;
+          }
+
+          @Override
+          public Boolean and(Boolean a, Boolean b) {
+            return a && b;
+          }
+
+          @Override
+          public Boolean or(Boolean a, Boolean b) {
+            return a || b;
+          }
+
+          @Override
+          public Boolean not(Boolean a) {
+            return !a;
+          }
+
+          @Override
+          public <T> Boolean predicate(BoundPredicate<T> predicate) {
+            return predicate.test(row);
+          }
+        });
+  }
+
+  private static IcebergReadRestrictionConverter.BindingContext roleContext(
+      String user, Map<String, Boolean> roles) {
+    return new IcebergReadRestrictionConverter.BindingContext() {
+      @Override
+      public String sessionUser() {
+        return user;
+      }
+
+      @Override
+      public Optional<Boolean> groupMembership(String group) {
+        return Optional.empty();
+      }
+
+      @Override
+      public Optional<Boolean> roleMembership(String role) {
+        return Optional.ofNullable(roles.get(role));
+      }
+    };
   }
 
   private static PolicyEntity rowPolicy(long id, String name, String expression) {
