@@ -442,8 +442,33 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
   }
 
   @Test
-  void testConflictingRowFiltersFailClosed() {
-    String tableName = "conflicting_row_filters";
+  void testRowFiltersOfSeveralPoliciesCombineWithAnd() {
+    String tableName = "combined_row_filters";
+    createTable(SCHEMA_NAME, tableName);
+    grantTablePrivileges(tableName, Privileges.SelectTable.allow(), Privileges.ModifyTable.allow());
+    sql("USE %s", SPARK_CATALOG_NAME);
+    sql("USE %s", SCHEMA_NAME);
+    sql("INSERT INTO %s VALUES (1, 10), (2, 20), (3, 30)", tableName);
+
+    String atLeastTwo =
+        createPolicyTag(
+            Policy.BuiltInType.ROW_FILTER, "(col_1 INTEGER) RETURNS BOOLEAN -> col_1 >= 2");
+    String atMostTwo =
+        createPolicyTag(
+            Policy.BuiltInType.ROW_FILTER, "(col_1 INTEGER) RETURNS BOOLEAN -> col_1 <= 2");
+    Table table = loadTable(tableName);
+    table.supportsTags().associateTags(new String[] {atLeastTwo, atMostTwo}, null);
+
+    // Each policy is a constraint a row must meet: only the row both filters keep is read.
+    assertRows(tableName, new Object[] {2, 20});
+
+    table.supportsTags().associateTags(null, new String[] {atMostTwo});
+    assertRows(tableName, new Object[] {2, 20}, new Object[] {3, 30});
+  }
+
+  @Test
+  void testContradictoryRowFiltersReadNoRows() {
+    String tableName = "contradictory_row_filters";
     createTable(SCHEMA_NAME, tableName);
     grantTablePrivileges(tableName, Privileges.SelectTable.allow(), Privileges.ModifyTable.allow());
     sql("USE %s", SPARK_CATALOG_NAME);
@@ -459,7 +484,8 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
     Table table = loadTable(tableName);
     table.supportsTags().associateTags(new String[] {firstTag, secondTag}, null);
 
-    assertReadRestrictionLoadFails(tableName);
+    // No row meets both filters: the table reads as empty instead of failing the load.
+    assertRows(tableName);
 
     table.supportsTags().associateTags(null, new String[] {secondTag});
     assertRows(tableName, new Object[] {1, 10});
