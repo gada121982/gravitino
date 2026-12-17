@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.TreeSet;
 import org.apache.gravitino.trino.connector.GravitinoConfig;
 import org.apache.gravitino.trino.connector.GravitinoErrorCode;
 import org.apache.gravitino.trino.connector.catalog.glue.GlueConnectorAdapter;
@@ -85,7 +86,32 @@ public class DefaultCatalogConnectorFactory implements CatalogConnectorFactory {
         TRINO_CLUSTER_CONNECTOR_PROVIDER_NAME,
         new CatalogConnectorContext.Builder(new TrinoClusterConnectorAdapter()));
     registerAdapterProviders(config);
+    retainCatalogProviders(config.getCatalogProviders());
     LOG.info("Start the DefaultCatalogConnectorFactory");
+  }
+
+  /**
+   * Keeps only the providers named by {@code gravitino.trino.catalog-providers}, so that a catalog
+   * of any other provider is reported as unsupported instead of being registered. A name the
+   * connector does not know fails the connector at startup: a typo must not silently drop a
+   * provider.
+   */
+  private void retainCatalogProviders(Set<String> allowed) {
+    if (allowed.isEmpty()) {
+      return;
+    }
+    Set<String> unknown = new TreeSet<>(allowed);
+    unknown.removeAll(catalogBuilders.keySet());
+    if (!unknown.isEmpty()) {
+      throw new TrinoException(
+          GravitinoErrorCode.GRAVITINO_ILLEGAL_ARGUMENT,
+          String.format(
+              "Unknown catalog providers %s in gravitino.trino.catalog-providers, "
+                  + "the known providers are %s",
+              unknown, new TreeSet<>(catalogBuilders.keySet())));
+    }
+    catalogBuilders.keySet().retainAll(allowed);
+    LOG.info("Only catalogs of the providers %s are registered in Trino", new TreeSet<>(allowed));
   }
 
   /**

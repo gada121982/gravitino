@@ -34,6 +34,12 @@ int trinoVersion = providers.gradleProperty("trinoVersion")
   .getOrElse(defaultTrinoVersionIsMin ? minTrinoVersion : maxTrinoVersion)
 
 // Validate version range
+// The Maven version of the Trino artifacts, when it is not the bare version number: a local
+// build of an unreleased Trino is "<version>-SNAPSHOT".
+String trinoArtifactVersion = providers.gradleProperty("trinoArtifactVersion")
+  .map { it.trim() }
+  .getOrElse(trinoVersion.toString())
+
 if (!(trinoVersion in minTrinoVersion..maxTrinoVersion)) {
   throw new IllegalArgumentException(
     "Module ${project.path} supports Trino versions ${minTrinoVersion}-${maxTrinoVersion}, " +
@@ -59,20 +65,20 @@ dependencies {
   implementation libs.slf4j.jdk14
   implementation libs.commons.collections4
   implementation libs.commons.lang3
-  implementation "io.trino:trino-jdbc:${trinoVersion}"
+  implementation "io.trino:trino-jdbc:${trinoArtifactVersion}"
   runtimeOnly "io.opentelemetry.semconv:opentelemetry-semconv:${otelSemconvVersion}"
   compileOnly libs.airlift.resolver
-  compileOnly("io.trino:trino-spi:${trinoVersion}") {
+  compileOnly("io.trino:trino-spi:${trinoArtifactVersion}") {
     exclude group: "org.apache.logging.log4j"
   }
   testImplementation libs.awaitility
   testImplementation libs.mockito.core
   testImplementation libs.mysql.driver
-  testImplementation("io.trino:trino-memory:${trinoVersion}") {
+  testImplementation("io.trino:trino-memory:${trinoArtifactVersion}") {
     exclude group: "org.antlr"
     exclude group: "org.apache.logging.log4j"
   }
-  testImplementation("io.trino:trino-testing:${trinoVersion}") {
+  testImplementation("io.trino:trino-testing:${trinoArtifactVersion}") {
     exclude group: "org.apache.logging.log4j"
     if (usesJdk25) {
       exclude group: "org.junit.jupiter"

@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.trino.connector.catalog.iceberg;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import io.trino.spi.TrinoException;
@@ -84,6 +85,25 @@ public class TestIcebergCatalogPropertyConverter {
         TrinoException.class,
         () -> propertyConverter.gravitinoToEngineProperties(wrongMap),
         "Missing required property for Rest backend: [uri]");
+  }
+
+  @Test
+  public void testHadoopFileSystemIsOnUnlessTheCatalogTurnsItOff() {
+    PropertyConverter propertyConverter = new IcebergCatalogPropertyConverter();
+    Map<String, String> gravitinoIcebergConfig =
+        ImmutableMap.<String, String>builder()
+            .put("uri", "http://localhost:9001/iceberg")
+            .put("catalog-backend", "rest")
+            .build();
+    Assertions.assertEquals(
+        "true",
+        propertyConverter.gravitinoToEngineProperties(gravitinoIcebergConfig).get("fs.hadoop.enabled"));
+
+    Map<String, String> withoutHadoop = Maps.newHashMap(gravitinoIcebergConfig);
+    withoutHadoop.put("trino.bypass.fs.hadoop.enabled", "false");
+    Assertions.assertEquals(
+        "false",
+        propertyConverter.gravitinoToEngineProperties(withoutHadoop).get("fs.hadoop.enabled"));
   }
 
   @Test
@@ -808,6 +828,197 @@ public class TestIcebergCatalogPropertyConverter {
     Assertions.assertEquals(
         "http://other-irc:9001/iceberg", config.get("iceberg.rest-catalog.uri"));
     Assertions.assertNull(config.get("iceberg.rest-catalog.prefix"));
+  }
+
+  @Test
+  public void testRestBackendRoutedThroughIcebergRestWhenEnabled() throws Exception {
+    Map<String, String> properties =
+        ImmutableMap.of(
+            "catalog-backend", "rest",
+            "uri", "http://lakekeeper:8181/catalog",
+            "warehouse", "project-id/warehouse");
+
+    Map<String, String> config =
+        buildConnectorConfig(
+            "catalog1",
+            properties,
+            icebergRestConfiguredConfig(
+                ImmutableMap.of("gravitino.iceberg.rest-route-rest-backend", "true")));
+
+    // Gravitino's Iceberg REST server, not the catalog's own backend, so that Gravitino authorizes
+    // every request.
+    Assertions.assertEquals("rest", config.get("iceberg.catalog.type"));
+    Assertions.assertEquals(
+        "http://localhost:9001/iceberg", config.get("iceberg.rest-catalog.uri"));
+    Assertions.assertEquals("catalog1", config.get("iceberg.rest-catalog.warehouse"));
+    Assertions.assertEquals("catalog1", config.get("iceberg.rest-catalog.prefix"));
+  }
+
+  @Test
+  public void testRoutedRestBackendNeverFallsBackToItsOwnEndpoint() {
+    Map<String, String> properties =
+        ImmutableMap.of("catalog-backend", "rest", "uri", "http://lakekeeper:8181/catalog");
+
+    // Nothing discovered and nothing configured.
+    GravitinoConfig noEndpoint =
+        new GravitinoConfig(
+            ImmutableMap.of(
+                "gravitino.metalake", "test",
+                "gravitino.iceberg.rest-route-rest-backend", "true"));
+    Assertions.assertThrows(
+        TrinoException.class, () -> buildConnectorConfig("catalog1", properties, noEndpoint));
+
+    // Turning off routing for the other backends does not reopen the direct path either.
+    GravitinoConfig routingDisabled =
+        new GravitinoConfig(
+            ImmutableMap.of(
+                "gravitino.metalake", "test",
+                "gravitino.iceberg.rest-routing-enabled", "false",
+                "gravitino.iceberg.rest-route-rest-backend", "true"));
+    Assertions.assertThrows(
+        TrinoException.class, () -> buildConnectorConfig("catalog1", properties, routingDisabled));
+  }
+
+  @Test
+  public void testWarehouseWithMetalake() throws Exception {
+    Map<String, String> config =
+        buildConnectorConfig(
+            "catalog1",
+            ImmutableMap.of("catalog-backend", "rest", "uri", "http://lakekeeper:8181/catalog"),
+            icebergRestConfiguredConfig(
+                ImmutableMap.of(
+                    "gravitino.iceberg.rest-route-rest-backend", "true",
+                    "gravitino.iceberg.rest-warehouse-with-metalake", "true")));
+
+    Assertions.assertEquals("test.catalog1", config.get("iceberg.rest-catalog.warehouse"));
+    Assertions.assertEquals("test.catalog1", config.get("iceberg.rest-catalog.prefix"));
+  }
+
+  @Test
+  public void testTableStorageSignsRemotelyByDefault() throws Exception {
+    // A catalog without data-access, and one with a value it does not know: neither may make Trino
+    // ask for credentials the catalog never meant to hand out.
+    for (Map<String, String> properties :
+        ImmutableList.of(
+            ImmutableMap.of(
+                "catalog-backend", "rest",
+                "uri", "http://lakekeeper:8181/catalog",
+                "warehouse", "project-id/warehouse"),
+            ImmutableMap.of(
+                "catalog-backend", "rest",
+                "uri", "http://lakekeeper:8181/catalog",
+                "data-access", "something-else"))) {
+      Map<String, String> config =
+          buildConnectorConfig("catalog1", properties, tableStorageConfig(ImmutableMap.of()));
+
+      Assertions.assertEquals("true", config.get("iceberg.rest-catalog.remote-signing-enabled"));
+      Assertions.assertEquals(
+          "false", config.get("iceberg.rest-catalog.vended-credentials-enabled"));
+      Assertions.assertEquals(
+          "true", config.get("iceberg.rest-catalog.s3.table-storage-properties-enabled"));
+      Assertions.assertEquals("true", config.get("fs.native-s3.enabled"));
+      Assertions.assertEquals("false", config.get("fs.hadoop.enabled"));
+      // A placeholder: each table's region replaces it.
+      Assertions.assertEquals("us-east-1", config.get("s3.region"));
+      Assertions.assertNull(config.get("s3.endpoint"));
+    }
+  }
+
+  @Test
+  public void testTableStorageUsesVendedCredentialsWhenTheCatalogAsks() throws Exception {
+    Map<String, String> properties =
+        ImmutableMap.<String, String>builder()
+            .put("catalog-backend", "rest")
+            .put("uri", "http://lakekeeper:8181/catalog")
+            .put("data-access", " Vended-Credentials ")
+            .put("s3-endpoint", "https://s3.example.com")
+            .put("s3-region", "hcm-02")
+            .put("s3-path-style-access", "true")
+            .build();
+
+    Map<String, String> config =
+        buildConnectorConfig("catalog1", properties, tableStorageConfig(ImmutableMap.of()));
+
+    Assertions.assertEquals("true", config.get("iceberg.rest-catalog.vended-credentials-enabled"));
+    Assertions.assertNull(config.get("iceberg.rest-catalog.remote-signing-enabled"));
+    Assertions.assertEquals(
+        "true", config.get("iceberg.rest-catalog.s3.table-storage-properties-enabled"));
+    Assertions.assertEquals("https://s3.example.com", config.get("s3.endpoint"));
+    Assertions.assertEquals("hcm-02", config.get("s3.region"));
+    Assertions.assertEquals("true", config.get("s3.path-style-access"));
+  }
+
+  @Test
+  public void testTableStorageWithDataprisePassThrough() throws Exception {
+    Map<String, String> config =
+        buildConnectorConfig(
+            "hainv4",
+            ImmutableMap.of(
+                "catalog-backend", "rest",
+                "uri", "http://lakekeeper:8181/catalog",
+                "warehouse", "project-id/hainv4"),
+            tableStorageConfig(
+                ImmutableMap.of(
+                    "gravitino.iceberg.rest-catalog.security", "OAUTH2",
+                    "gravitino.iceberg.rest-catalog.session", "USER",
+                    "gravitino.iceberg.rest-catalog.oauth2.token-refresh-enabled", "false")));
+
+    Assertions.assertEquals(
+        ImmutableMap.<String, String>builder()
+            .put("iceberg.catalog.type", "rest")
+            .put("iceberg.rest-catalog.uri", "http://localhost:9001/iceberg")
+            .put("iceberg.rest-catalog.warehouse", "test.hainv4")
+            .put("iceberg.rest-catalog.prefix", "test.hainv4")
+            .put("iceberg.rest-catalog.security", "OAUTH2")
+            .put("iceberg.rest-catalog.session", "USER")
+            .put("iceberg.rest-catalog.oauth2.token-refresh-enabled", "false")
+            .put("iceberg.rest-catalog.remote-signing-enabled", "true")
+            .put("iceberg.rest-catalog.vended-credentials-enabled", "false")
+            .put("iceberg.rest-catalog.s3.table-storage-properties-enabled", "true")
+            .put("fs.native-s3.enabled", "true")
+            .put("fs.hadoop.enabled", "false")
+            .put("fs.cache.enabled", "true")
+            .put("s3.region", "us-east-1")
+            .build(),
+        config);
+  }
+
+  @Test
+  public void testCatalogDefaultsYieldToTheCatalogBypass() throws Exception {
+    Map<String, String> properties =
+        ImmutableMap.of(
+            "catalog-backend", "jdbc",
+            "uri", "jdbc:postgresql://localhost:5432/iceberg",
+            "jdbc-driver", "org.postgresql.Driver",
+            "trino.bypass.fs.cache.enabled", "false");
+
+    Map<String, String> config =
+        buildConnectorConfig(
+            "catalog1",
+            properties,
+            icebergRestConfiguredConfig(
+                ImmutableMap.of(
+                    "gravitino.iceberg.catalog-defaults.fs.cache.enabled", "true",
+                    "gravitino.iceberg.catalog-defaults.fs.hadoop.enabled", "false",
+                    "gravitino.iceberg.catalog-defaults.iceberg.rest-catalog.uri", "http://x")));
+
+    // The cluster default overrides the derived value, and the catalog overrides the default.
+    Assertions.assertEquals("false", config.get("fs.hadoop.enabled"));
+    Assertions.assertEquals("false", config.get("fs.cache.enabled"));
+    // Routing keys stay the connector's own.
+    Assertions.assertEquals(
+        "http://localhost:9001/iceberg", config.get("iceberg.rest-catalog.uri"));
+  }
+
+  private static GravitinoConfig tableStorageConfig(Map<String, String> extraConfig) {
+    return icebergRestConfiguredConfig(
+        ImmutableMap.<String, String>builder()
+            .put("gravitino.iceberg.rest-route-rest-backend", "true")
+            .put("gravitino.iceberg.rest-warehouse-with-metalake", "true")
+            .put("gravitino.iceberg.rest-table-storage-enabled", "true")
+            .put("gravitino.iceberg.catalog-defaults.fs.cache.enabled", "true")
+            .putAll(extraConfig)
+            .build());
   }
 
   private static Map<String, String> buildConnectorConfig(

@@ -78,6 +78,7 @@ if (!skipTrinoConnector) {
     "trino-connector:trino-connector-480",
     "trino-connector:trino-connector-481",
     "trino-connector:trino-connector-482-483",
+    "trino-connector:trino-connector-484-485",
     "trino-connector:integration-test"
   )
 } else {

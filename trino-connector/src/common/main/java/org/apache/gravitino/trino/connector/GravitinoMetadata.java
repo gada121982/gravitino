@@ -898,6 +898,8 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
     catalogConnectorMetadata.renameView(source, target);
   }
 
+  // Trino 484 deprecates this overload for one that takes a SaveMode and, by default, calls this.
+  @SuppressWarnings("deprecation")
   @Override
   public void createView(
       ConnectorSession session,

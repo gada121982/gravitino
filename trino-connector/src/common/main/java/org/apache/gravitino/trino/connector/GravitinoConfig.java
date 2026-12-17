@@ -290,6 +290,16 @@ public class GravitinoConfig {
           "",
           false);
 
+  private static final ConfigEntry GRAVITINO_TRINO_CATALOG_PROVIDERS =
+      new ConfigEntry(
+          "gravitino.trino.catalog-providers",
+          "Comma-separated list of the catalog providers registered in Trino, for example "
+              + "`lakehouse-iceberg,jdbc-postgresql`. A catalog of any other provider is reported "
+              + "as unsupported and not registered. If omitted, every provider the connector "
+              + "supports is registered.",
+          "",
+          false);
+
   private static final ConfigEntry GRAVITINO_SESSION_CACHE_MAX_SIZE =
       new ConfigEntry(
           GravitinoAuthProvider.SESSION_CACHE_MAX_SIZE_KEY,
@@ -320,6 +330,45 @@ public class GravitinoConfig {
           "Whether non-REST Iceberg catalogs must be routed through the Gravitino Iceberg REST "
               + "server. Disable this only to retain the legacy catalog-backend translation.",
           "true",
+          false);
+
+  private static final ConfigEntry GRAVITINO_ICEBERG_REST_ROUTE_REST_BACKEND =
+      new ConfigEntry(
+          "gravitino.iceberg.rest-route-rest-backend",
+          "Whether Iceberg catalogs whose own backend is an Iceberg REST server are also routed "
+              + "through the Gravitino Iceberg REST server, so that Gravitino authorizes every "
+              + "request. Off by default: such a catalog then keeps pointing at its own endpoint.",
+          "false",
+          false);
+
+  private static final ConfigEntry GRAVITINO_ICEBERG_REST_WAREHOUSE_WITH_METALAKE =
+      new ConfigEntry(
+          "gravitino.iceberg.rest-warehouse-with-metalake",
+          "Whether a routed catalog is named {metalake}.{catalog} in the Iceberg REST warehouse "
+              + "and prefix, as an Iceberg REST server serving several metalakes expects. Off by "
+              + "default: the catalog name alone.",
+          "false",
+          false);
+
+  private static final ConfigEntry GRAVITINO_ICEBERG_REST_TABLE_STORAGE_ENABLED =
+      new ConfigEntry(
+          "gravitino.iceberg.rest-table-storage-enabled",
+          "Whether routed catalogs keep their data on S3 that the Iceberg REST server describes "
+              + "per table: endpoint, region and path style come with each table, a catalog with "
+              + "data-access=vended-credentials is read with vended credentials and any other by "
+              + "remote signing. Needs a Trino with iceberg.rest-catalog.remote-signing-enabled "
+              + "and iceberg.rest-catalog.s3.table-storage-properties-enabled.",
+          "false",
+          false);
+
+  private static final ConfigEntry GRAVITINO_ICEBERG_CATALOG_DEFAULTS_PREFIX =
+      new ConfigEntry(
+          "gravitino.iceberg.catalog-defaults.",
+          "Prefix for Trino Iceberg connector properties set on every catalog routed through the "
+              + "Iceberg REST server; the prefix is removed (e.g., "
+              + "gravitino.iceberg.catalog-defaults.fs.cache.enabled=true). A catalog's own "
+              + "trino.bypass properties override them.",
+          "",
           false);
 
   private static final ConfigEntry GRAVITINO_ICEBERG_REST_CATALOG_CONFIG_PREFIX =
@@ -721,6 +770,7 @@ public class GravitinoConfig {
                         || entry
                             .getKey()
                             .startsWith(GRAVITINO_ICEBERG_REST_CATALOG_CONFIG_PREFIX.key)
+                        || entry.getKey().startsWith(GRAVITINO_ICEBERG_CATALOG_DEFAULTS_PREFIX.key)
                         || entry.getKey().startsWith(GRAVITINO_ICEBERG_REST_URI.key + "."))
                     && !GravitinoConnectorFactory.isSecuritySensitivePropertyName(entry.getKey()))
         .forEach(
@@ -884,6 +934,64 @@ public class GravitinoConfig {
   }
 
   /**
+   * Returns whether Iceberg catalogs with a REST backend are routed through the Gravitino Iceberg
+   * REST server too.
+   *
+   * @return {@code true} when catalogs with a REST backend are routed as well
+   */
+  public boolean isIcebergRestRouteRestBackend() {
+    return parseBooleanConfig(
+        GRAVITINO_ICEBERG_REST_ROUTE_REST_BACKEND.key,
+        config.getOrDefault(
+            GRAVITINO_ICEBERG_REST_ROUTE_REST_BACKEND.key,
+            GRAVITINO_ICEBERG_REST_ROUTE_REST_BACKEND.defaultValue));
+  }
+
+  /**
+   * Returns whether a routed catalog is named {@code {metalake}.{catalog}} in the Iceberg REST
+   * warehouse and prefix.
+   *
+   * @return {@code true} when the catalog name is qualified with its metalake
+   */
+  public boolean isIcebergRestWarehouseWithMetalake() {
+    return parseBooleanConfig(
+        GRAVITINO_ICEBERG_REST_WAREHOUSE_WITH_METALAKE.key,
+        config.getOrDefault(
+            GRAVITINO_ICEBERG_REST_WAREHOUSE_WITH_METALAKE.key,
+            GRAVITINO_ICEBERG_REST_WAREHOUSE_WITH_METALAKE.defaultValue));
+  }
+
+  /**
+   * Returns whether routed catalogs take their S3 storage settings from each table the Iceberg REST
+   * server returns.
+   *
+   * @return {@code true} when the storage of routed catalogs is described per table
+   */
+  public boolean isIcebergRestTableStorageEnabled() {
+    return parseBooleanConfig(
+        GRAVITINO_ICEBERG_REST_TABLE_STORAGE_ENABLED.key,
+        config.getOrDefault(
+            GRAVITINO_ICEBERG_REST_TABLE_STORAGE_ENABLED.key,
+            GRAVITINO_ICEBERG_REST_TABLE_STORAGE_ENABLED.defaultValue));
+  }
+
+  /**
+   * Retrieves the Trino Iceberg connector properties set on every catalog routed through the
+   * Iceberg REST server, with the {@code gravitino.iceberg.catalog-defaults.} prefix removed.
+   *
+   * @return the default Trino Iceberg connector properties
+   */
+  public Map<String, String> getIcebergCatalogDefaults() {
+    String prefix = GRAVITINO_ICEBERG_CATALOG_DEFAULTS_PREFIX.key;
+    Map<String, String> defaults = new HashMap<>();
+    config.entrySet().stream()
+        .filter(entry -> entry.getKey().startsWith(prefix))
+        .forEach(
+            entry -> defaults.put(entry.getKey().substring(prefix.length()), entry.getValue()));
+    return defaults;
+  }
+
+  /**
    * Retrieves the properties passed through to the internal Trino Iceberg REST catalog, with the
    * {@code gravitino.iceberg.rest-catalog.} prefix rewritten to {@code iceberg.rest-catalog.}.
    *
@@ -986,6 +1094,23 @@ public class GravitinoConfig {
    */
   public List<Pattern> getSkipCatalogPatterns() {
     return skipCatalogPatternList;
+  }
+
+  /**
+   * Returns the catalog providers registered in Trino, from {@code
+   * gravitino.trino.catalog-providers}.
+   *
+   * @return the provider names, or an empty set when every supported provider is registered
+   */
+  public Set<String> getCatalogProviders() {
+    String value =
+        config.getOrDefault(
+            GRAVITINO_TRINO_CATALOG_PROVIDERS.key, GRAVITINO_TRINO_CATALOG_PROVIDERS.defaultValue);
+    return Splitter.on(',')
+        .trimResults()
+        .omitEmptyStrings()
+        .splitToStream(value)
+        .collect(Collectors.toUnmodifiableSet());
   }
 
   static class ConfigEntry {

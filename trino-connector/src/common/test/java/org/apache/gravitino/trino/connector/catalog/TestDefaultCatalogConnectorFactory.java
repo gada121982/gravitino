@@ -19,6 +19,7 @@
 package org.apache.gravitino.trino.connector.catalog;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import io.trino.spi.TrinoException;
 import org.apache.gravitino.trino.connector.GravitinoConfig;
 import org.apache.gravitino.trino.connector.GravitinoErrorCode;
@@ -84,8 +85,57 @@ public class TestDefaultCatalogConnectorFactory {
             .contains(FailingCatalogConnectorAdapterProvider.PROVIDER));
   }
 
+  @Test
+  void testCatalogProvidersKeepOnlyTheNamedProviders() {
+    DefaultCatalogConnectorFactory factory =
+        new DefaultCatalogConnectorFactory(
+            config(" lakehouse-iceberg , jdbc-postgresql ,"));
+    Assertions.assertEquals(
+        ImmutableSet.of("lakehouse-iceberg", "jdbc-postgresql"),
+        factory.getSupportedCatalogProviders());
+
+    GravitinoCatalog mysql = Mockito.mock(GravitinoCatalog.class);
+    Mockito.when(mysql.getProvider()).thenReturn("jdbc-mysql");
+    Mockito.when(mysql.isSameRegion(Mockito.any())).thenReturn(true);
+    TrinoException exception =
+        Assertions.assertThrows(
+            TrinoException.class, () -> factory.createCatalogConnectorContextBuilder(mysql));
+    Assertions.assertEquals(
+        GravitinoErrorCode.GRAVITINO_UNSUPPORTED_CATALOG_PROVIDER.toErrorCode(),
+        exception.getErrorCode());
+  }
+
+  @Test
+  void testCatalogProvidersRejectAnUnknownProvider() {
+    TrinoException exception =
+        Assertions.assertThrows(
+            TrinoException.class,
+            () -> new DefaultCatalogConnectorFactory(config("lakehouse-iceberg,jdbc-postgres")));
+    Assertions.assertEquals(
+        GravitinoErrorCode.GRAVITINO_ILLEGAL_ARGUMENT.toErrorCode(), exception.getErrorCode());
+    Assertions.assertTrue(exception.getMessage().contains("[jdbc-postgres]"));
+  }
+
+  @Test
+  void testCatalogProvidersEmptyKeepsEveryProvider() {
+    Assertions.assertEquals(
+        new DefaultCatalogConnectorFactory(config()).getSupportedCatalogProviders(),
+        new DefaultCatalogConnectorFactory(config(" , ")).getSupportedCatalogProviders());
+  }
+
   private static GravitinoConfig config() {
     return new GravitinoConfig(
         ImmutableMap.of("gravitino.uri", "http://localhost:8090", "gravitino.metalake", "test"));
+  }
+
+  private static GravitinoConfig config(String catalogProviders) {
+    return new GravitinoConfig(
+        ImmutableMap.of(
+            "gravitino.uri",
+            "http://localhost:8090",
+            "gravitino.metalake",
+            "test",
+            "gravitino.trino.catalog-providers",
+            catalogProviders));
   }
 }

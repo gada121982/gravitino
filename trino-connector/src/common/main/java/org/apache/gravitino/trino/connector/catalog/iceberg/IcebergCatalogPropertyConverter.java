@@ -64,6 +64,12 @@ public class IcebergCatalogPropertyConverter extends CatalogPropertyConverter {
   private static final String TRINO_ICEBERG_REST_WAREHOUSE = "iceberg.rest-catalog.warehouse";
   private static final String TRINO_ICEBERG_REST_VENDED_CREDENTIALS =
       "iceberg.rest-catalog.vended-credentials-enabled";
+  private static final String TRINO_ICEBERG_REST_REMOTE_SIGNING =
+      "iceberg.rest-catalog.remote-signing-enabled";
+  private static final String TRINO_ICEBERG_REST_TABLE_STORAGE_PROPERTIES =
+      "iceberg.rest-catalog.s3.table-storage-properties-enabled";
+  private static final String DATA_ACCESS_VENDED_CREDENTIALS = "vended-credentials";
+  private static final String DEFAULT_S3_REGION = "us-east-1";
   private static final String TRINO_ICEBERG_REST_SESSION = "iceberg.rest-catalog.session";
   private static final String TRINO_ICEBERG_REST_SECURITY = "iceberg.rest-catalog.security";
   private static final String TRINO_ICEBERG_REST_SECURITY_OAUTH2 = "OAUTH2";
@@ -138,7 +144,9 @@ public class IcebergCatalogPropertyConverter extends CatalogPropertyConverter {
     // precedence, unrelated to HashMap's (unspecified) iteration order.
     config.putAll(super.gravitinoToEngineProperties(properties));
     config.putAll(stringStringMap);
-    config.put("fs.hadoop.enabled", "true");
+    // On by default. A catalog turns it off with trino.bypass.fs.hadoop.enabled=false, which a
+    // Trino without the HDFS libraries needs: with it on, such a Trino cannot create the catalog.
+    config.putIfAbsent(TRINO_FS_HADOOP_ENABLED, "true");
     return config;
   }
 
@@ -175,20 +183,27 @@ public class IcebergCatalogPropertyConverter extends CatalogPropertyConverter {
     Map<String, String> config = new HashMap<>();
     // Later put/putAll calls override earlier ones for the same key; this is call-order
     // precedence, unrelated to HashMap's (unspecified) iteration order.
-    Map<String, String> storageProperties = buildStorageProperties(catalog.getProperties());
-    config.putAll(storageProperties);
-    // Trino 482 dropped the fallback to the Hadoop file system when no vended credential is
-    // actually present for a table (older versions used it whenever none of the per-scheme
-    // credential providers applied, e.g. for HDFS); it now always routes through the REST-only
-    // file system, which rejects any scheme without a native Trino file system. Only default this
-    // on for warehouse schemes that have one.
-    boolean vendedCredentialsSupported =
-        Boolean.parseBoolean(storageProperties.get(TRINO_FS_NATIVE_S3_ENABLED))
-            || Boolean.parseBoolean(storageProperties.get(TRINO_FS_NATIVE_GCS_ENABLED))
-            || Boolean.parseBoolean(storageProperties.get(TRINO_FS_NATIVE_AZURE_ENABLED));
-    config.put(TRINO_ICEBERG_REST_VENDED_CREDENTIALS, String.valueOf(vendedCredentialsSupported));
-    // The catalog's own trino.bypass properties override the defaults above, so that a Trino
-    // release renaming one of them can be worked around without a connector change.
+    if (gravitinoConfig.isIcebergRestTableStorageEnabled()) {
+      config.putAll(buildTableStorageProperties(catalog.getProperties()));
+    } else {
+      Map<String, String> storageProperties = buildStorageProperties(catalog.getProperties());
+      config.putAll(storageProperties);
+      // Trino 482 dropped the fallback to the Hadoop file system when no vended credential is
+      // actually present for a table (older versions used it whenever none of the per-scheme
+      // credential providers applied, e.g. for HDFS); it now always routes through the REST-only
+      // file system, which rejects any scheme without a native Trino file system. Only default
+      // this on for warehouse schemes that have one.
+      boolean vendedCredentialsSupported =
+          Boolean.parseBoolean(storageProperties.get(TRINO_FS_NATIVE_S3_ENABLED))
+              || Boolean.parseBoolean(storageProperties.get(TRINO_FS_NATIVE_GCS_ENABLED))
+              || Boolean.parseBoolean(storageProperties.get(TRINO_FS_NATIVE_AZURE_ENABLED));
+      config.put(
+          TRINO_ICEBERG_REST_VENDED_CREDENTIALS, String.valueOf(vendedCredentialsSupported));
+    }
+    // The defaults of the cluster override the derived values above, and the catalog's own
+    // trino.bypass properties override both, so that a Trino release renaming one of them can be
+    // worked around without a connector change.
+    config.putAll(gravitinoConfig.getIcebergCatalogDefaults());
     config.putAll(super.gravitinoToEngineProperties(catalog.getProperties()));
     // The IRC's own authentication is a cluster-level operational setting, so it takes precedence
     // over anything set on a single catalog.
@@ -205,9 +220,51 @@ public class IcebergCatalogPropertyConverter extends CatalogPropertyConverter {
     // initial GET /v1/config that discovers the catalog, and `prefix` is the path segment of every
     // request after it. Setting only the latter leaves the config call without a catalog name.
     // The server echoes `prefix` back as a config default, so setting it here is belt-and-braces.
-    config.put(TRINO_ICEBERG_REST_WAREHOUSE, catalog.getName());
-    config.put(TRINO_ICEBERG_REST_PREFIX, catalog.getName());
+    String restCatalogName =
+        gravitinoConfig.isIcebergRestWarehouseWithMetalake()
+            ? catalog.getMetalake() + "." + catalog.getName()
+            : catalog.getName();
+    config.put(TRINO_ICEBERG_REST_WAREHOUSE, restCatalogName);
+    config.put(TRINO_ICEBERG_REST_PREFIX, restCatalogName);
     return config;
+  }
+
+  /**
+   * Derives the Trino file system and access delegation config of a catalog whose data lives on
+   * S3 that the Iceberg REST server describes with each table. Its warehouse may not name the
+   * storage at all (for example the project and warehouse of a REST backend), so the native S3 file
+   * system is always on, and the endpoint, region and path style the server returns with each table
+   * replace the static ones copied from the catalog. Like the Gravitino Spark catalog sync, a
+   * catalog is read with vended credentials only when its {@code data-access} property asks for
+   * them, and by remote signing otherwise, including when the property is unset.
+   */
+  private Map<String, String> buildTableStorageProperties(Map<String, String> properties) {
+    Map<String, String> storageProperties = new HashMap<>();
+    storageProperties.put(TRINO_FS_NATIVE_S3_ENABLED, "true");
+    // The Hadoop file system cannot use vended credentials or a remote signer, and a Trino
+    // without the HDFS libraries cannot even create a catalog that enables it.
+    storageProperties.put(TRINO_FS_HADOOP_ENABLED, "false");
+    storageProperties.put(TRINO_ICEBERG_REST_TABLE_STORAGE_PROPERTIES, "true");
+    copyProperty(properties, S3Properties.GRAVITINO_S3_REGION, storageProperties, TRINO_S3_REGION);
+    // Trino builds the catalog's own S3 client when it creates the catalog, and the AWS SDK refuses
+    // to build one without a region. Each table's region replaces this placeholder.
+    storageProperties.putIfAbsent(TRINO_S3_REGION, DEFAULT_S3_REGION);
+    copyProperty(
+        properties, S3Properties.GRAVITINO_S3_ENDPOINT, storageProperties, TRINO_S3_ENDPOINT);
+    copyProperty(
+        properties,
+        S3Properties.GRAVITINO_S3_PATH_STYLE_ACCESS,
+        storageProperties,
+        TRINO_S3_PATH_STYLE_ACCESS);
+
+    String dataAccess = StringUtils.trim(properties.get(IcebergConstants.DATA_ACCESS));
+    if (DATA_ACCESS_VENDED_CREDENTIALS.equalsIgnoreCase(dataAccess)) {
+      storageProperties.put(TRINO_ICEBERG_REST_VENDED_CREDENTIALS, "true");
+    } else {
+      storageProperties.put(TRINO_ICEBERG_REST_VENDED_CREDENTIALS, "false");
+      storageProperties.put(TRINO_ICEBERG_REST_REMOTE_SIGNING, "true");
+    }
+    return storageProperties;
   }
 
   private Map<String, String> buildHiveBackendProperties(Map<String, String> properties) {

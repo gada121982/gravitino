@@ -83,8 +83,9 @@ public class IcebergConnectorAdapter implements CatalogConnectorAdapter {
     // Trino reaches the data. Whenever an Iceberg REST server endpoint is available for this
     // catalog's metalake, the catalog is loaded through it, the only path that supports temporary
     // credentials. A catalog that already has a REST backend keeps pointing at its own configured
-    // endpoint. If no endpoint is available, routing is required unless the compatibility switch
-    // explicitly enables the legacy catalog-backend translation.
+    // endpoint, unless gravitino.iceberg.rest-route-rest-backend routes it too, so that Gravitino
+    // authorizes its requests. If no endpoint is available, routing is required unless the
+    // compatibility switch explicitly enables the legacy catalog-backend translation.
     //
     // The manual override is plain local config, so it is valid on every node as-is. The
     // discovered endpoint is coordinator-only knowledge, so it is read from the catalog's own
@@ -94,9 +95,11 @@ public class IcebergConnectorAdapter implements CatalogConnectorAdapter {
     if (StringUtils.isBlank(restUri)) {
       restUri = catalog.getProperty(DISCOVERED_ICEBERG_REST_URI_PROPERTY, "");
     }
-    if (StringUtils.isNotBlank(restUri)
-        && !REST_CATALOG_BACKEND.equalsIgnoreCase(
-            catalog.getProperty(IcebergConstants.CATALOG_BACKEND, null))) {
+    String catalogBackend = catalog.getProperty(IcebergConstants.CATALOG_BACKEND, null);
+    boolean routed =
+        !REST_CATALOG_BACKEND.equalsIgnoreCase(catalogBackend)
+            || config.isIcebergRestRouteRestBackend();
+    if (StringUtils.isNotBlank(restUri) && routed) {
       // `credentials` is intentionally unused here: with vended credentials enabled, Trino obtains
       // a fresh one per table access over the REST protocol, rather than the catalog-level
       // snapshot applyCredentials installs.
@@ -108,10 +111,12 @@ public class IcebergConnectorAdapter implements CatalogConnectorAdapter {
       return catalogConverter.buildIcebergRestProperties(catalog, config, restUri);
     }
 
-    String catalogBackend = catalog.getProperty(IcebergConstants.CATALOG_BACKEND, null);
-    if (config.isIcebergRestRoutingEnabled()
-        && StringUtils.isBlank(restUri)
-        && !REST_CATALOG_BACKEND.equalsIgnoreCase(catalogBackend)) {
+    // A routed REST-backend catalog never falls back to its own endpoint: that would skip
+    // Gravitino's authorization.
+    if (StringUtils.isBlank(restUri)
+        && routed
+        && (config.isIcebergRestRoutingEnabled()
+            || REST_CATALOG_BACKEND.equalsIgnoreCase(catalogBackend))) {
       throw new TrinoException(
           GravitinoErrorCode.GRAVITINO_RUNTIME_ERROR,
           String.format(
