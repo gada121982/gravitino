@@ -49,6 +49,7 @@ public class PostgreSQLConnectorAdapter implements CatalogConnectorAdapter {
       GravitinoCatalog catalog, Credential[] credentials) throws Exception {
     Map<String, String> gravitinoProps = new HashMap<>(catalog.getProperties());
     JDBCCatalogPropertyConverter.applyJdbcCredential(credentials, gravitinoProps);
+    JDBCCatalogPropertyConverter.requireResolvedJdbcCredential(catalog.getName(), gravitinoProps);
     Map<String, String> trinoProperty =
         new HashMap<>(catalogConverter.gravitinoToEngineProperties(gravitinoProps));
     trinoProperty.put("postgresql.array-mapping", "AS_ARRAY");

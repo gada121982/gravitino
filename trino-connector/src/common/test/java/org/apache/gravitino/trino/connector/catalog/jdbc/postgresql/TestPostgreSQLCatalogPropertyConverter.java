@@ -19,9 +19,12 @@
 package org.apache.gravitino.trino.connector.catalog.jdbc.postgresql;
 
 import com.google.common.collect.ImmutableMap;
+import io.trino.spi.TrinoException;
+import java.util.HashMap;
 import java.util.Map;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.credential.Credential;
+import org.apache.gravitino.credential.JdbcCredential;
 import org.apache.gravitino.trino.connector.metadata.GravitinoCatalog;
 import org.apache.gravitino.trino.connector.metadata.TestGravitinoCatalog;
 import org.junit.jupiter.api.Assertions;
@@ -62,5 +65,72 @@ public class TestPostgreSQLCatalogPropertyConverter {
     // test unknown properties
     Assertions.assertNull(config.get("unknown-key"));
     Assertions.assertEquals(config.get("postgresql.unknown-key"), "1");
+  }
+
+  @Test
+  public void testUnresolvedCredentialIsRefused() {
+    PostgreSQLConnectorAdapter adapter = new PostgreSQLConnectorAdapter();
+    // The masked placeholder, a secret reference, blank or missing: the server did not reveal it.
+    Map<String, String> unresolved = new HashMap<>();
+    unresolved.put("masked", "******");
+    unresolved.put("urn", "urn:gravitino-secret:jdbc-password");
+    unresolved.put("blank", " ");
+    unresolved.put("missing", null);
+    for (Map.Entry<String, String> entry : unresolved.entrySet()) {
+      Map<String, String> properties = new HashMap<>();
+      properties.put("jdbc-url", "jdbc:postgresql://localhost:5432/test");
+      properties.put("jdbc-user", "test");
+      if (entry.getValue() != null) {
+        properties.put("jdbc-password", entry.getValue());
+      }
+      GravitinoCatalog catalog = postgresCatalog(properties);
+      TrinoException e =
+          Assertions.assertThrows(
+              TrinoException.class,
+              () -> adapter.buildInternalConnectorConfig(catalog, new Credential[0]),
+              entry.getKey());
+      Assertions.assertTrue(e.getMessage().contains("jdbc-password"), e.getMessage());
+      Assertions.assertTrue(e.getMessage().contains("include_credential_secrets"), e.getMessage());
+      Assertions.assertFalse(e.getMessage().contains("jdbc-user"), e.getMessage());
+      if (entry.getValue() != null && !entry.getValue().isBlank()) {
+        Assertions.assertFalse(e.getMessage().contains(entry.getValue()), e.getMessage());
+      }
+    }
+
+    // The user is checked the same way.
+    GravitinoCatalog maskedUser =
+        postgresCatalog(
+            ImmutableMap.of(
+                "jdbc-url", "jdbc:postgresql://localhost:5432/test",
+                "jdbc-user", "******",
+                "jdbc-password", "******"));
+    TrinoException e =
+        Assertions.assertThrows(
+            TrinoException.class,
+            () -> adapter.buildInternalConnectorConfig(maskedUser, new Credential[0]));
+    Assertions.assertTrue(e.getMessage().contains("jdbc-user and jdbc-password"), e.getMessage());
+  }
+
+  @Test
+  public void testVendedCredentialReplacesMaskedProperties() throws Exception {
+    GravitinoCatalog catalog =
+        postgresCatalog(
+            ImmutableMap.of(
+                "jdbc-url", "jdbc:postgresql://localhost:5432/test",
+                "jdbc-user", "******",
+                "jdbc-password", "******"));
+    Map<String, String> config =
+        new PostgreSQLConnectorAdapter()
+            .buildInternalConnectorConfig(
+                catalog, new Credential[] {new JdbcCredential("vended", "vended-pw")});
+    Assertions.assertEquals("vended", config.get("connection-user"));
+    Assertions.assertEquals("vended-pw", config.get("connection-password"));
+  }
+
+  private static GravitinoCatalog postgresCatalog(Map<String, String> properties) {
+    Catalog mockCatalog =
+        TestGravitinoCatalog.mockCatalog(
+            "test_catalog", "jdbc-postgresql", "test catalog", Catalog.Type.RELATIONAL, properties);
+    return new GravitinoCatalog("test", mockCatalog);
   }
 }

@@ -21,11 +21,17 @@ package org.apache.gravitino.trino.connector.catalog.jdbc;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Sets;
+import io.trino.spi.TrinoException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.commons.collections4.bidimap.TreeBidiMap;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.JdbcCredential;
+import org.apache.gravitino.secret.SecretConstants;
+import org.apache.gravitino.trino.connector.GravitinoErrorCode;
 import org.apache.gravitino.trino.connector.catalog.CatalogPropertyConverter;
 
 /**
@@ -43,6 +49,9 @@ public class JDBCCatalogPropertyConverter extends CatalogPropertyConverter {
 
   /** Property key for JDBC connection password. */
   public static final String JDBC_CONNECTION_PASSWORD_KEY = "connection-password";
+
+  /** What the Gravitino server reports in place of a secret property it does not reveal. */
+  private static final String MASKED_VALUE = "******";
 
   private static final TreeBidiMap<String, String> TRINO_KEY_TO_GRAVITINO_KEY =
       new TreeBidiMap<>(
@@ -98,5 +107,44 @@ public class JDBCCatalogPropertyConverter extends CatalogPropertyConverter {
         return;
       }
     }
+  }
+
+  /**
+   * Fails when the JDBC user or password of a catalog did not resolve: missing, blank, the masked
+   * placeholder or a secret URN. The Gravitino server reveals them only to an account that holds
+   * both use_secrets and include_credential_secrets on the catalog. A connector built with the
+   * placeholder would be cached and fail every sign-in to the database, so the catalog is left
+   * unregistered instead and the next catalog load tries again.
+   *
+   * @param catalogName the catalog the properties belong to, for the error message
+   * @param gravitinoProps the Gravitino-format properties, after secrets and credentials are
+   *     applied
+   * @throws TrinoException if the user or the password did not resolve
+   */
+  public static void requireResolvedJdbcCredential(
+      String catalogName, Map<String, String> gravitinoProps) {
+    List<String> unresolved = new ArrayList<>();
+    for (String trinoKey : List.of(JDBC_CONNECTION_USER_KEY, JDBC_CONNECTION_PASSWORD_KEY)) {
+      String gravitinoKey = TRINO_KEY_TO_GRAVITINO_KEY.get(trinoKey);
+      if (!isResolved(gravitinoProps.get(gravitinoKey))) {
+        unresolved.add(gravitinoKey);
+      }
+    }
+    if (!unresolved.isEmpty()) {
+      // Names the keys only: the values may be secrets.
+      throw new TrinoException(
+          GravitinoErrorCode.GRAVITINO_MISSING_REQUIRED_PROPERTY,
+          String.format(
+              "The %s of catalog %s did not resolve (missing, masked or a secret reference): the"
+                  + " connector's Gravitino account needs use_secrets and"
+                  + " include_credential_secrets on the catalog",
+              String.join(" and ", unresolved), catalogName));
+    }
+  }
+
+  private static boolean isResolved(String value) {
+    return StringUtils.isNotBlank(value)
+        && !MASKED_VALUE.equals(value)
+        && !value.startsWith(SecretConstants.URN_PREFIX);
   }
 }
