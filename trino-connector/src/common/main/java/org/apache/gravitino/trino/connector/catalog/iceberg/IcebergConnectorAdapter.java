@@ -91,14 +91,9 @@ public class IcebergConnectorAdapter implements CatalogConnectorAdapter {
     // discovered endpoint is coordinator-only knowledge, so it is read from the catalog's own
     // properties, where the coordinator embeds it at registration time (see
     // embedDiscoveredIcebergRestUri), rather than from GravitinoConfig directly.
-    String restUri = config.getManualIcebergRestUri(catalog.getMetalake());
-    if (StringUtils.isBlank(restUri)) {
-      restUri = catalog.getProperty(DISCOVERED_ICEBERG_REST_URI_PROPERTY, "");
-    }
+    String restUri = icebergRestUri(catalog, config);
     String catalogBackend = catalog.getProperty(IcebergConstants.CATALOG_BACKEND, null);
-    boolean routed =
-        !REST_CATALOG_BACKEND.equalsIgnoreCase(catalogBackend)
-            || config.isIcebergRestRouteRestBackend();
+    boolean routed = isRouted(catalog, config);
     if (StringUtils.isNotBlank(restUri) && routed) {
       // `credentials` is intentionally unused here: with vended credentials enabled, Trino obtains
       // a fresh one per table access over the REST protocol, rather than the catalog-level
@@ -132,6 +127,35 @@ public class IcebergConnectorAdapter implements CatalogConnectorAdapter {
         new HashMap<>(catalogConverter.gravitinoToEngineProperties(catalog.getProperties()));
     IcebergCatalogPropertyConverter.applyCredentials(credentials, connectorConfig);
     return connectorConfig;
+  }
+
+  /**
+   * Returns {@code false} when the catalog is loaded through the Iceberg REST server: Trino then
+   * gets a credential per table access over the REST protocol, so a catalog-level one is never
+   * used, and asking the Gravitino server for it fails for a catalog whose credential provider only
+   * the Iceberg REST server has.
+   */
+  @Override
+  public boolean needsCatalogCredentials(GravitinoCatalog catalog) {
+    return !isRoutedThroughIcebergRest(catalog, config);
+  }
+
+  /**
+   * Returns whether {@code catalog} is loaded through the Iceberg REST server, the same decision
+   * {@link #buildInternalConnectorConfig} makes. Such a catalog reaches its metadata and data with
+   * the session user's own token and per-table credentials, so neither its secret properties nor a
+   * catalog-level credential is needed to build its connector.
+   *
+   * @param catalog the catalog
+   * @param config the connector configuration
+   * @return whether the catalog is a lakehouse-iceberg catalog routed through the Iceberg REST
+   *     server
+   */
+  public static boolean isRoutedThroughIcebergRest(
+      GravitinoCatalog catalog, GravitinoConfig config) {
+    return ICEBERG_PROVIDER.equals(catalog.getProvider())
+        && StringUtils.isNotBlank(icebergRestUri(catalog, config))
+        && isRouted(catalog, config);
   }
 
   /**
@@ -211,5 +235,19 @@ public class IcebergConnectorAdapter implements CatalogConnectorAdapter {
   @Override
   public List<PropertyMetadata<?>> getSchemaProperties() {
     return propertyMetadata.getSchemaPropertyMetadata();
+  }
+
+  private static String icebergRestUri(GravitinoCatalog catalog, GravitinoConfig config) {
+    String restUri = config.getManualIcebergRestUri(catalog.getMetalake());
+    if (StringUtils.isBlank(restUri)) {
+      restUri = catalog.getProperty(DISCOVERED_ICEBERG_REST_URI_PROPERTY, "");
+    }
+    return restUri;
+  }
+
+  private static boolean isRouted(GravitinoCatalog catalog, GravitinoConfig config) {
+    String catalogBackend = catalog.getProperty(IcebergConstants.CATALOG_BACKEND, null);
+    return !REST_CATALOG_BACKEND.equalsIgnoreCase(catalogBackend)
+        || config.isIcebergRestRouteRestBackend();
   }
 }

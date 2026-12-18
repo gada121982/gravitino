@@ -281,12 +281,14 @@ public class CatalogConnectorContext {
       Preconditions.checkArgument(catalog != null, "catalog must not be null");
       Preconditions.checkArgument(context != null, "context must not be null");
       Preconditions.checkArgument(config != null, "config must not be null");
-      Catalog liveCatalog = metalake.loadCatalog(catalog.getName());
-      Credential[] credentials;
-      try {
-        credentials = liveCatalog.supportsCredentials().getCredentials();
-      } catch (Exception e) {
-        credentials = new Credential[0];
+      Credential[] credentials = new Credential[0];
+      if (connectorAdapter.needsCatalogCredentials(catalog)) {
+        Catalog liveCatalog = metalake.loadCatalog(catalog.getName());
+        try {
+          credentials = liveCatalog.supportsCredentials().getCredentials();
+        } catch (Exception e) {
+          credentials = new Credential[0];
+        }
       }
       Map<String, String> connectorConfig =
           connectorAdapter.buildInternalConnectorConfig(catalog, credentials);

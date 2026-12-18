@@ -55,6 +55,17 @@ public interface CatalogConnectorAdapter {
   String internalConnectorName();
 
   /**
+   * Returns whether building the internal connector of {@code catalog} needs the catalog-level
+   * credentials of the Gravitino server.
+   *
+   * @param catalog the catalog
+   * @return true unless the internal connector gets its credentials another way
+   */
+  default boolean needsCatalogCredentials(GravitinoCatalog catalog) {
+    return true;
+  }
+
+  /**
    * @return SchemaProperties list that used to validate schema properties.
    */
   default List<PropertyMetadata<?>> getSchemaProperties() {

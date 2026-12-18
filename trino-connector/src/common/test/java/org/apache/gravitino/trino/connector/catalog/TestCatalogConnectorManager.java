@@ -1581,6 +1581,69 @@ public class TestCatalogConnectorManager {
   }
 
   @Test
+  public void testConnectorContextSkipsSecretsOfIcebergReadThroughRest() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("ice", "lakehouse-iceberg", Catalog.Type.RELATIONAL);
+    when(catalog.supportsSecrets().getSecrets())
+        .thenReturn(Map.of("s3-secret-access-key", "base-secret"));
+    fixture.withCatalogs(catalog);
+    CatalogConnectorManager manager =
+        fixture.createManager(ImmutableMap.of("gravitino.iceberg.rest-route-rest-backend", "true"));
+    Map<String, String> registered =
+        Map.of(
+            "catalog-backend", "rest",
+            "credential-providers", "s3-token",
+            "__gravitino.iceberg.rest-uri", "http://irc-host:9001/iceberg");
+
+    manager.createCatalogConnectorContext(
+        "ice",
+        createConnectorConfig(
+            GravitinoCatalog.toJson(
+                new GravitinoCatalog("test", "lakehouse-iceberg", "ice", registered, 0L))),
+        mockContext());
+
+    // Neither call is made: the base key of an STS catalog stays on the server, and the
+    // catalog-level credential call cannot fail on a provider only the REST server has.
+    verify(fixture.metalake, never()).loadCatalog("ice");
+    verify(catalog.supportsSecrets(), never()).getSecrets();
+    verify(catalog.supportsCredentials(), never()).getCredentials();
+    ArgumentCaptor<GravitinoCatalog> built = ArgumentCaptor.forClass(GravitinoCatalog.class);
+    verify(fixture.catalogFactory).createCatalogConnectorContextBuilder(built.capture());
+    assertEquals(registered, built.getValue().getProperties());
+  }
+
+  @Test
+  public void testConnectorContextResolvesSecretsOfIcebergNotReadThroughRest() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("ice", "lakehouse-iceberg", Catalog.Type.RELATIONAL);
+    when(catalog.supportsSecrets().getSecrets())
+        .thenReturn(Map.of("s3-secret-access-key", "base-secret"));
+    fixture.withCatalogs(catalog);
+    // A REST backend keeps its own endpoint unless rest-route-rest-backend is on.
+    CatalogConnectorManager manager = fixture.createManager(ImmutableMap.of());
+
+    manager.createCatalogConnectorContext(
+        "ice",
+        createConnectorConfig(
+            GravitinoCatalog.toJson(
+                new GravitinoCatalog(
+                    "test",
+                    "lakehouse-iceberg",
+                    "ice",
+                    Map.of(
+                        "catalog-backend",
+                        "rest",
+                        "__gravitino.iceberg.rest-uri",
+                        "http://irc-host:9001/iceberg"),
+                    0L))),
+        mockContext());
+
+    ArgumentCaptor<GravitinoCatalog> built = ArgumentCaptor.forClass(GravitinoCatalog.class);
+    verify(fixture.catalogFactory).createCatalogConnectorContextBuilder(built.capture());
+    assertEquals("base-secret", built.getValue().getProperties().get("s3-secret-access-key"));
+  }
+
+  @Test
   public void testVisiblePropsHandlesNullProperties() {
     Catalog catalog = mock(Catalog.class);
     when(catalog.properties()).thenReturn(null);

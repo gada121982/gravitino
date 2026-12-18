@@ -1064,10 +1064,22 @@ public class CatalogConnectorManager {
    * Trino persists as a catalog properties file, and a secret placed in it would be readable there
    * for as long as the catalog exists. {@code getSecrets()} failures other than missing-endpoint /
    * unsupported are fatal (this connector is cached). Missing {@code /credentials} is tolerated for
-   * older servers.
+   * older servers. A lakehouse-iceberg catalog read through the Iceberg REST server is returned
+   * as-is: it needs neither.
    */
   private GravitinoCatalog withResolvedSecrets(
       GravitinoCatalog catalog, GravitinoMetalake metalake) {
+    if (IcebergConnectorAdapter.isRoutedThroughIcebergRest(catalog, config)) {
+      // Trino reads such a catalog through the Iceberg REST server with the session user's token
+      // and per-table credentials: its secrets (such as the base key of an STS catalog) are never
+      // used, and the catalog-level credential call fails for a provider only that server has.
+      LOG.debug(
+          "Not resolving secrets or credentials of catalog %s in metalake %s: it is read through"
+              + " the Iceberg REST server",
+          catalog.getName(),
+          catalog.getMetalake());
+      return catalog;
+    }
     Catalog loaded;
     try {
       loaded = metalake.loadCatalog(catalog.getName());
