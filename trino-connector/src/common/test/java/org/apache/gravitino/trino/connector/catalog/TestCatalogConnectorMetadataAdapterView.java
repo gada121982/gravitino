@@ -107,7 +107,8 @@ public class TestCatalogConnectorMetadataAdapterView {
   }
 
   @Test
-  public void testGetViewDefinitionIsRunAsDefinerWhenOwnerPropertyPresent() {
+  public void testGetViewDefinitionIsRunAsInvokerWhenOwnerPropertyPresent() {
+    // A SECURITY DEFINER view created before Trino stopped creating them is read as the reader.
     GravitinoColumn column = new GravitinoColumn(Column.of("id", Types.StringType.get()), 0);
     GravitinoView view =
         new GravitinoView(
@@ -123,8 +124,8 @@ public class TestCatalogConnectorMetadataAdapterView {
     ConnectorViewDefinition definition =
         adapter.getViewDefinition(view, "current_catalog", /* singleMetalakeMode= */ true);
 
-    assertEquals(Optional.of("alice"), definition.getOwner());
-    assertEquals(false, definition.isRunAsInvoker());
+    assertEquals(Optional.empty(), definition.getOwner());
+    assertEquals(true, definition.isRunAsInvoker());
   }
 
   @Test

@@ -239,11 +239,13 @@ public class CatalogConnectorMetadataAdapter {
   }
 
   /**
-   * Transform Gravitino view metadata to Trino ConnectorViewDefinition. The view's {@code SECURITY
-   * DEFINER} owner, if any, is read back from the {@link #RESERVED_VIEW_OWNER_PROPERTY} reserved
-   * property (set by {@link #createView}); its absence means the view is {@code SECURITY INVOKER},
-   * matching Trino's own invariant that {@code runAsInvoker} and a present owner are mutually
-   * exclusive.
+   * Transform Gravitino view metadata to Trino ConnectorViewDefinition. Every view is returned as
+   * {@code SECURITY INVOKER}, without an owner: Dataprise's Trino creates no {@code SECURITY
+   * DEFINER} view, and one created before that (its owner in the {@link
+   * #RESERVED_VIEW_OWNER_PROPERTY} reserved property) is read as the user who reads it, since a
+   * Trino compute holds no credential of the owner to read the view's tables as that owner. The
+   * reader then needs a privilege on the view and on its tables, as when reading the tables
+   * directly.
    *
    * <p>{@link ConnectorViewDefinition} requires a catalog to be present whenever a schema is
    * present. Some catalogs (e.g. Iceberg) can store a default schema without a default catalog; in
@@ -287,15 +289,14 @@ public class CatalogConnectorMetadataAdapter {
       defaultCatalog = catalogName;
     }
 
-    String ownerProperty = view.getProperties().get(RESERVED_VIEW_OWNER_PROPERTY);
     return new ConnectorViewDefinition(
         view.getSql(),
         Optional.ofNullable(defaultCatalog),
         Optional.ofNullable(view.getDefaultSchema()),
         columns,
         Optional.ofNullable(view.getComment()),
-        Optional.ofNullable(ownerProperty),
-        ownerProperty == null,
+        Optional.empty(),
+        true,
         List.of());
   }
 
