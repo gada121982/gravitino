@@ -35,6 +35,7 @@ import io.trino.spi.connector.ConnectorTableHandle;
 import io.trino.spi.connector.ConnectorWritableTableHandle;
 import io.trino.spi.connector.RetryMode;
 import io.trino.spi.connector.SchemaTableName;
+import io.trino.spi.connector.SystemTable;
 import io.trino.spi.statistics.ComputedStatistics;
 import java.util.Collection;
 import java.util.List;
@@ -64,6 +65,13 @@ public class GravitinoMetadata484 extends GravitinoMetadata {
       CatalogConnectorMetadataAdapter metadataAdapter,
       ConnectorMetadata internalMetadata) {
     super(catalogConnectorMetadata, metadataAdapter, internalMetadata);
+  }
+
+  @Override
+  public Optional<SystemTable> getSystemTable(ConnectorSession session, SchemaTableName tableName) {
+    // Splits and credentials of the internal connector's system tables (e.g. Iceberg $files) are
+    // sent to the workers by Trino's system connector, so they are wrapped as for a table scan.
+    return super.getSystemTable(session, tableName).map(GravitinoInternalSystemTable::new);
   }
 
   @Override

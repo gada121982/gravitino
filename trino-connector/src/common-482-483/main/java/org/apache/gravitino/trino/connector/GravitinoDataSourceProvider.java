@@ -61,6 +61,20 @@ public class GravitinoDataSourceProvider implements ConnectorPageSourceProvider 
       List<ColumnHandle> columns,
       DynamicFilter dynamicFilter,
       MemoryContext memoryContext) {
+    if (!(table instanceof GravitinoHandle)) {
+      // A system table of the internal connector (GravitinoInternalSystemTable): Trino's system
+      // connector passes its own table and column handles and dynamic filter, which are not
+      // wrapped; the split, the transaction and the credentials are.
+      return internalPageSourceProvider.createPageSource(
+          GravitinoHandle.unWrap(transaction),
+          session,
+          GravitinoHandle.unWrap(split),
+          table,
+          tableCredentials.map(GravitinoHandle::unWrap),
+          columns,
+          dynamicFilter,
+          memoryContext);
+    }
     return internalPageSourceProvider.createPageSource(
         GravitinoHandle.unWrap(transaction),
         session,
