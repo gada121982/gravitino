@@ -123,6 +123,74 @@ public class TestCatalogConnectorMetadataView {
   }
 
   @Test
+  public void testGetViewIfPresentDeniedOnVisibleTableIsNotAView() {
+    // A privilege granted on the table alone: Gravitino refuses the view lookup of that name.
+    ViewCatalog viewCatalog = mock(ViewCatalog.class);
+    when(viewCatalog.loadView(any())).thenThrow(new ForbiddenException("denied"));
+    TableCatalog tableCatalog = mock(TableCatalog.class);
+    when(tableCatalog.tableExists(NameIdentifier.of("db", "t1"))).thenReturn(true);
+
+    CatalogConnectorMetadata metadata = createMetadata(viewCatalog, tableCatalog);
+    assertTrue(metadata.getViewIfPresent("db", "t1").isEmpty());
+  }
+
+  @Test
+  public void testGetViewIfPresentDeniedWithoutTableIsPermissionDenied() {
+    ViewCatalog viewCatalog = mock(ViewCatalog.class);
+    when(viewCatalog.loadView(any())).thenThrow(new ForbiddenException("denied"));
+    TableCatalog tableCatalog = mock(TableCatalog.class);
+    when(tableCatalog.tableExists(any())).thenReturn(false);
+
+    CatalogConnectorMetadata metadata = createMetadata(viewCatalog, tableCatalog);
+    TrinoException e =
+        assertThrows(TrinoException.class, () -> metadata.getViewIfPresent("db", "v1"));
+    assertEquals(PERMISSION_DENIED.toErrorCode(), e.getErrorCode());
+    assertTrue(e.getMessage().startsWith("Access Denied: Cannot read "), e.getMessage());
+    assertTrue(e.getMessage().contains("db.v1"), e.getMessage());
+  }
+
+  @Test
+  public void testGetViewIfPresentDeniedOnTableToo() {
+    ViewCatalog viewCatalog = mock(ViewCatalog.class);
+    when(viewCatalog.loadView(any())).thenThrow(new ForbiddenException("denied"));
+    TableCatalog tableCatalog = mock(TableCatalog.class);
+    when(tableCatalog.tableExists(any())).thenThrow(new ForbiddenException("denied"));
+
+    CatalogConnectorMetadata metadata = createMetadata(viewCatalog, tableCatalog);
+    TrinoException e =
+        assertThrows(TrinoException.class, () -> metadata.getViewIfPresent("db", "v1"));
+    assertEquals(PERMISSION_DENIED.toErrorCode(), e.getErrorCode());
+  }
+
+  @Test
+  public void testGetViewIfPresentAllowedDoesNotAskForTable() {
+    ViewCatalog viewCatalog = mock(ViewCatalog.class);
+    when(viewCatalog.loadView(any())).thenThrow(new NoSuchViewException("not found"));
+    TableCatalog tableCatalog = mock(TableCatalog.class);
+
+    CatalogConnectorMetadata metadata = createMetadata(viewCatalog, tableCatalog);
+    assertTrue(metadata.getViewIfPresent("db", "t1").isEmpty());
+    verify(tableCatalog, never()).tableExists(any());
+  }
+
+  @Test
+  public void testListViewsLeavesOutViewsTheUserMayNotLoad() {
+    ViewCatalog viewCatalog = mock(ViewCatalog.class);
+    when(viewCatalog.listViews(any(Namespace.class)))
+        .thenReturn(
+            new NameIdentifier[] {NameIdentifier.of("db", "v1"), NameIdentifier.of("db", "v2")});
+    when(viewCatalog.loadView(NameIdentifier.of("db", "v1")))
+        .thenThrow(new ForbiddenException("denied"));
+    View v2 = createView(Dialects.TRINO, "select 2");
+    when(viewCatalog.loadView(NameIdentifier.of("db", "v2"))).thenReturn(v2);
+    TableCatalog tableCatalog = mock(TableCatalog.class);
+
+    CatalogConnectorMetadata metadata = createMetadata(viewCatalog, tableCatalog);
+    assertEquals(List.of("v2"), metadata.listViews("db"));
+    verify(tableCatalog, never()).tableExists(any());
+  }
+
+  @Test
   public void testGetViewThrowsWhenNotPresent() {
     CatalogConnectorMetadata metadata = createMetadataWithoutViewCatalog();
     TrinoException exception =
@@ -563,12 +631,17 @@ public class TestCatalogConnectorMetadataView {
   }
 
   private CatalogConnectorMetadata createMetadataWithViewCatalog(ViewCatalog viewCatalog) {
+    return createMetadata(viewCatalog, mock(TableCatalog.class));
+  }
+
+  private CatalogConnectorMetadata createMetadata(
+      ViewCatalog viewCatalog, TableCatalog tableCatalog) {
     GravitinoMetalake metalake = mock(GravitinoMetalake.class);
     Catalog catalog = mock(Catalog.class);
     when(catalog.name()).thenReturn("test_catalog");
     when(metalake.loadCatalog(anyString())).thenReturn(catalog);
     when(catalog.asSchemas()).thenReturn(mock(SupportsSchemas.class));
-    when(catalog.asTableCatalog()).thenReturn(mock(TableCatalog.class));
+    when(catalog.asTableCatalog()).thenReturn(tableCatalog);
     when(catalog.asViewCatalog()).thenReturn(viewCatalog);
     return new CatalogConnectorMetadata(
         metalake, NameIdentifier.of("metalake", "test_catalog"), mock(GravitinoConfig.class));

@@ -19,6 +19,7 @@
 package org.apache.gravitino.trino.connector.catalog;
 
 import static io.trino.spi.StandardErrorCode.NOT_SUPPORTED;
+import static io.trino.spi.StandardErrorCode.PERMISSION_DENIED;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
@@ -38,6 +39,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.SupportsSchemas;
 import org.apache.gravitino.client.GravitinoMetalake;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchFunctionException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
@@ -567,33 +569,33 @@ public class CatalogConnectorMetadata {
    * @param schemaName the name of the schema
    * @param viewName the name of the view
    * @return an {@link Optional} containing the Gravitino view, or {@link Optional#empty()} if the
-   *     view does not exist or has no Trino dialect SQL representation
+   *     view does not exist, has no Trino dialect SQL representation, or the name is a table the
+   *     user can see
+   * @throws TrinoException with {@code PERMISSION_DENIED} if the user may not load a view of that
+   *     name and it is not a table the user can see
    */
   public Optional<GravitinoView> getViewIfPresent(String schemaName, String viewName) {
     if (!supportsViews()) {
       return Optional.empty();
     }
     try {
-      View view = viewCatalog.loadView(NameIdentifier.of(schemaName, viewName));
-      GravitinoView gravitinoView = new GravitinoView(schemaName, viewName, view);
-      if (gravitinoView.getSql() == null) {
-        // The view exists but has no Trino dialect SQL representation, so it is not visible to
-        // Trino.
-        LOG.debug(
-            "View {}.{} in catalog {} has no Trino dialect SQL representation, hiding it from"
-                + " Trino",
-            schemaName,
-            viewName,
-            catalogName);
+      return loadTrinoView(schemaName, viewName);
+    } catch (ForbiddenException e) {
+      // Gravitino does not tell a user without a view privilege whether a view of that name
+      // exists, even when the name is a table the user may read through a privilege granted on
+      // that table alone. Trino asks for a view before every table it reads, so without this a
+      // table read would fail. A schema cannot hold a table and a view of the same name: a table
+      // the user can see means there is no view, and Trino goes on to read the table.
+      if (isVisibleTable(schemaName, viewName)) {
         return Optional.empty();
       }
-      return Optional.of(gravitinoView);
-    } catch (NoSuchViewException e) {
-      return Optional.empty();
-    } catch (UnsupportedOperationException e) {
-      LOG.debug(
-          "Catalog {} does not support loading view {}.{}", catalogName, schemaName, viewName, e);
-      return Optional.empty();
+      throw new TrinoException(
+          PERMISSION_DENIED,
+          String.format(
+              "Access Denied: Cannot read %s.%s.%s: it does not exist, or you have no privilege"
+                  + " on it (select_table on a table, select_view on a view)",
+              catalogName, schemaName, viewName),
+          e);
     }
   }
 
@@ -628,7 +630,7 @@ public class CatalogConnectorMetadata {
       NameIdentifier[] views = viewCatalog.listViews(Namespace.of(schemaName));
       return Arrays.stream(views)
           .map(NameIdentifier::name)
-          .filter(viewName -> getViewIfPresent(schemaName, viewName).isPresent())
+          .filter(viewName -> isListedView(schemaName, viewName))
           .toList();
     } catch (UnsupportedOperationException e) {
       LOG.debug(
@@ -828,6 +830,55 @@ public class CatalogConnectorMetadata {
    * @param representations the representations to check
    * @return true if a non-Trino dialect representation is present
    */
+  /**
+   * Loads a view and keeps it only if it has a Trino dialect SQL representation. A {@link
+   * ForbiddenException} from Gravitino is left to the caller.
+   */
+  private Optional<GravitinoView> loadTrinoView(String schemaName, String viewName) {
+    try {
+      View view = viewCatalog.loadView(NameIdentifier.of(schemaName, viewName));
+      GravitinoView gravitinoView = new GravitinoView(schemaName, viewName, view);
+      if (gravitinoView.getSql() == null) {
+        // The view exists but has no Trino dialect SQL representation, so it is not visible to
+        // Trino.
+        LOG.debug(
+            "View {}.{} in catalog {} has no Trino dialect SQL representation, hiding it from"
+                + " Trino",
+            schemaName,
+            viewName,
+            catalogName);
+        return Optional.empty();
+      }
+      return Optional.of(gravitinoView);
+    } catch (NoSuchViewException e) {
+      return Optional.empty();
+    } catch (UnsupportedOperationException e) {
+      LOG.debug(
+          "Catalog {} does not support loading view {}.{}", catalogName, schemaName, viewName, e);
+      return Optional.empty();
+    }
+  }
+
+  /** Whether a view returned by a listing is shown: one the user may not load is left out. */
+  private boolean isListedView(String schemaName, String viewName) {
+    try {
+      return loadTrinoView(schemaName, viewName).isPresent();
+    } catch (ForbiddenException e) {
+      return false;
+    }
+  }
+
+  /** Whether the name is a table the user can see; false when Gravitino refuses to say. */
+  private boolean isVisibleTable(String schemaName, String tableName) {
+    try {
+      return tableCatalog.tableExists(NameIdentifier.of(schemaName, tableName));
+    } catch (ForbiddenException e) {
+      return false;
+    } catch (RuntimeException e) {
+      throw GravitinoErrorCode.toTrinoException(e);
+    }
+  }
+
   private static boolean hasNonTrinoRepresentation(Representation[] representations) {
     return Arrays.stream(representations)
         .anyMatch(
