@@ -442,6 +442,35 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
   }
 
   @Test
+  void testRoleConditionFollowsGrantAndFailsClosedOnceTheRoleIsDropped() {
+    String tableName = "role_filter";
+    createTable(SCHEMA_NAME, tableName);
+    grantTablePrivileges(tableName, Privileges.SelectTable.allow(), Privileges.ModifyTable.allow());
+    sql("USE %s", SPARK_CATALOG_NAME);
+    sql("USE %s", SCHEMA_NAME);
+    sql("INSERT INTO %s VALUES (1, 10), (2, 20)", tableName);
+
+    String role = "restriction_role_" + UUID.randomUUID().toString().replace("-", "");
+    metalakeClientWithAllPrivilege.createRole(role, new HashMap<>(), ImmutableList.of());
+    String expression =
+        "(col_1 INTEGER) RETURNS BOOLEAN -> CASE WHEN is_role_member('"
+            + role
+            + "') THEN col_1 = 1 ELSE col_1 = 2 END";
+    String tag = createPolicyTag(Policy.BuiltInType.ROW_FILTER, expression);
+    loadTable(tableName).supportsTags().associateTags(new String[] {tag}, null);
+
+    // The role exists, but the user does not hold it.
+    assertRows(tableName, new Object[] {2, 20});
+
+    metalakeClientWithAllPrivilege.grantRolesToUser(ImmutableList.of(role), NORMAL_USER);
+    assertRows(tableName, new Object[] {1, 10});
+
+    // A dropped role must not read as "not a member".
+    Assertions.assertTrue(metalakeClientWithAllPrivilege.deleteRole(role));
+    assertReadRestrictionLoadFails(tableName);
+  }
+
+  @Test
   void testRowFiltersOfSeveralPoliciesCombineWithAnd() {
     String tableName = "combined_row_filters";
     createTable(SCHEMA_NAME, tableName);
