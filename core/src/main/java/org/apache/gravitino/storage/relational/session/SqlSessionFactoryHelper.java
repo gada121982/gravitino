@@ -78,7 +78,7 @@ public class SqlSessionFactoryHelper {
       }
 
       // Initialize the data source
-      BasicDataSource dataSource = new BasicDataSource();
+      BasicDataSource dataSource = new RelationalDataSource();
       String jdbcUrl = config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_URL);
       String driverClass = config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_DRIVER);
       JdbcUrlUtils.validateJdbcConfig(driverClass, jdbcUrl, config.getAllConfig());

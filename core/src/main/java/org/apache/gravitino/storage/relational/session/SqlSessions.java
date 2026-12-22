@@ -24,7 +24,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.ibatis.session.SqlSession;
-import org.apache.ibatis.session.TransactionIsolationLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -61,10 +60,9 @@ public final class SqlSessions {
   public static SqlSession getSqlSession() {
     SqlSession sqlSession = sessions.get();
     if (sqlSession == null) {
-      sqlSession =
-          SqlSessionFactoryHelper.getInstance()
-              .getSqlSessionFactory()
-              .openSession(TransactionIsolationLevel.READ_COMMITTED);
+      // Reads committed data: RelationalDataSource sets that level when it opens a connection.
+      // Passing the level here would send it to the database again for every session.
+      sqlSession = SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
       sessions.set(sqlSession);
     }
     sessionCount.get().incrementAndGet();
