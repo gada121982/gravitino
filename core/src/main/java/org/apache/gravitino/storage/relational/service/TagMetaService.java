@@ -33,6 +33,7 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -70,8 +71,10 @@ import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
 import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
+import org.apache.gravitino.storage.relational.po.ColumnPO;
 import org.apache.gravitino.storage.relational.po.DomainAssignmentPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
+import org.apache.gravitino.storage.relational.po.TablePO;
 import org.apache.gravitino.storage.relational.po.TagMetadataObjectRelPO;
 import org.apache.gravitino.storage.relational.po.TagPO;
 import org.apache.gravitino.storage.relational.po.TagRelationTagPO;
@@ -275,6 +278,86 @@ public class TagMetaService {
                                 objectType,
                                 tag))));
     return result;
+  }
+
+  /**
+   * Reads the tags assigned directly to a table, to each of its columns, to its schema and to its
+   * catalog. This takes two queries for a table of up to about 500 columns.
+   *
+   * @param table the full table identifier
+   * @param columnNames the names of all columns that the table has now
+   * @return the tags of every one of these objects, or empty if the table is not stored with
+   *     exactly these columns
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "listTableTags")
+  public Optional<Map<NameIdentifier, List<TagEntity>>> listTableTags(
+      NameIdentifier table, Set<String> columnNames) {
+    Optional<TablePO> stored = TableMetaService.getInstance().findTableWithColumns(table);
+    if (stored.isEmpty() || !hasExactlyColumns(stored.get(), columnNames)) {
+      return Optional.empty();
+    }
+
+    TablePO tablePO = stored.get();
+    String metalake = table.namespace().level(0);
+    String catalog = table.namespace().level(1);
+    String schema = table.namespace().level(2);
+    Table<Long, String, NameIdentifier> objects = HashBasedTable.create();
+    objects.put(
+        tablePO.getCatalogId(),
+        MetadataObject.Type.CATALOG.name(),
+        NameIdentifierUtil.ofCatalog(metalake, catalog));
+    objects.put(
+        tablePO.getSchemaId(),
+        MetadataObject.Type.SCHEMA.name(),
+        NameIdentifierUtil.ofSchema(metalake, catalog, schema));
+    objects.put(tablePO.getTableId(), MetadataObject.Type.TABLE.name(), table);
+    for (ColumnPO column : tablePO.requireColumnPOs()) {
+      objects.put(
+          column.getColumnId(),
+          MetadataObject.Type.COLUMN.name(),
+          NameIdentifierUtil.ofColumn(
+              metalake, catalog, schema, table.name(), column.getColumnName()));
+    }
+
+    Map<NameIdentifier, List<TagPO>> rowsByObject = new HashMap<>();
+    for (List<Long> batch :
+        Lists.partition(new ArrayList<>(objects.rowKeySet()), MEMBERSHIP_LOOKUP_BATCH_SIZE)) {
+      SessionUtils.getWithoutCommit(
+              TagMetadataObjectRelMapper.class,
+              mapper ->
+                  mapper.listTagPOsByMetadataObjectIdsAndTypes(
+                      metalake, batch, objects.columnKeySet()))
+          .forEach(
+              row -> {
+                NameIdentifier object =
+                    objects.get(row.getMetadataObjectId(), row.getMetadataObjectType());
+                // Null when the ID also belongs to an object of another type that has tags.
+                if (object != null) {
+                  rowsByObject.computeIfAbsent(object, ignored -> new ArrayList<>()).add(row);
+                }
+              });
+    }
+
+    Map<NameIdentifier, List<TagEntity>> tags = new HashMap<>();
+    for (NameIdentifier object : objects.values()) {
+      tags.put(
+          object,
+          tagPOsToTagEntities(
+              rowsByObject.getOrDefault(object, Collections.emptyList()),
+              NamespaceUtil.ofTag(metalake)));
+    }
+    return Optional.of(tags);
+  }
+
+  private static boolean hasExactlyColumns(TablePO table, Set<String> columnNames) {
+    List<ColumnPO> stored = table.requireColumnPOs();
+    return stored.size() == columnNames.size()
+        && stored.stream()
+            .map(ColumnPO::getColumnName)
+            .collect(Collectors.toSet())
+            .equals(columnNames);
   }
 
   /**

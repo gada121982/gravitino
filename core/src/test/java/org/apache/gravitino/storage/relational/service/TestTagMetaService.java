@@ -1865,6 +1865,206 @@ public class TestTagMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testListTableTags() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    createAndInsertCatalog(METALAKE_NAME, "catalog1");
+    createAndInsertSchema(METALAKE_NAME, "catalog1", "schema1");
+    Namespace namespace = Namespace.of(METALAKE_NAME, "catalog1", "schema1");
+    ColumnEntity id = newColumn("id", 0);
+    ColumnEntity phone = newColumn("phone", 1);
+    TableEntity table =
+        withColumns(
+            createTableEntity(RandomIdGenerator.INSTANCE.nextId(), namespace, "table1", AUDIT_INFO),
+            id,
+            phone);
+    backend.insert(table, false);
+    // Another object may have the ID of the table. Its tags are not the tags of the table.
+    TopicEntity topic = createTopicEntity(table.id(), namespace, "topic1", AUDIT_INFO);
+    backend.insert(topic, false);
+    createAndInsertTagEntity("stage", "comment", METALAKE_NAME);
+    createAndInsertTagEntity("flag", "comment", METALAKE_NAME);
+    TagMetaService service = TagMetaService.getInstance();
+    NameIdentifier catalogIdent = NameIdentifierUtil.ofCatalog(METALAKE_NAME, "catalog1");
+    NameIdentifier schemaIdent = NameIdentifierUtil.ofSchema(METALAKE_NAME, "catalog1", "schema1");
+    NameIdentifier idIdent = columnIdent(table, "id");
+    NameIdentifier phoneIdent = columnIdent(table, "phone");
+    Set<String> columns = Set.of("id", "phone");
+
+    // Every object is reported, also while nothing is tagged.
+    assertEquals(
+        Map.of(
+            catalogIdent,
+            List.of(),
+            schemaIdent,
+            List.of(),
+            table.nameIdentifier(),
+            List.of(),
+            idIdent,
+            List.of(),
+            phoneIdent,
+            List.of()),
+        service.listTableTags(table.nameIdentifier(), columns).orElseThrow());
+
+    assignTags(service, catalogIdent, Entity.EntityType.CATALOG, TagValue.of("stage", "catalog"));
+    assignTags(service, schemaIdent, Entity.EntityType.SCHEMA, TagValue.of("stage", "schema"));
+    assignTags(
+        service,
+        table.nameIdentifier(),
+        Entity.EntityType.TABLE,
+        TagValue.of("stage", "a"),
+        TagValue.of("stage", "b"),
+        TagValue.noValue("flag"));
+    assignTags(service, phoneIdent, Entity.EntityType.COLUMN, TagValue.of("stage", "column"));
+    assignTags(
+        service, topic.nameIdentifier(), Entity.EntityType.TOPIC, TagValue.of("stage", "topic"));
+
+    Map<NameIdentifier, List<TagEntity>> tags =
+        service.listTableTags(table.nameIdentifier(), columns).orElseThrow();
+    assertEquals(
+        Map.of(
+            catalogIdent,
+            Map.of("stage", Set.of("catalog")),
+            schemaIdent,
+            Map.of("stage", Set.of("schema")),
+            table.nameIdentifier(),
+            Map.of("stage", Set.of("a", "b"), "flag", Set.of()),
+            idIdent,
+            Map.of(),
+            phoneIdent,
+            Map.of("stage", Set.of("column"))),
+        assignedValues(tags));
+    // The same tags as those read object by object.
+    Map<NameIdentifier, Entity.EntityType> types =
+        Map.of(
+            catalogIdent,
+            Entity.EntityType.CATALOG,
+            schemaIdent,
+            Entity.EntityType.SCHEMA,
+            table.nameIdentifier(),
+            Entity.EntityType.TABLE,
+            idIdent,
+            Entity.EntityType.COLUMN,
+            phoneIdent,
+            Entity.EntityType.COLUMN);
+    for (NameIdentifier object : types.keySet()) {
+      List<TagEntity> single = service.listTagsForMetadataObject(object, types.get(object));
+      assertEquals(
+          assignedValues(Map.of(object, single)), assignedValues(Map.of(object, tags.get(object))));
+      assertEquals(
+          single.stream().map(TagEntity::id).collect(Collectors.toSet()),
+          tags.get(object).stream().map(TagEntity::id).collect(Collectors.toSet()));
+    }
+  }
+
+  @TestTemplate
+  public void testListTableTagsNeedsTheStoredColumnsToBeCurrent() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    createAndInsertCatalog(METALAKE_NAME, "catalog1");
+    createAndInsertSchema(METALAKE_NAME, "catalog1", "schema1");
+    ColumnEntity id = newColumn("id", 0);
+    ColumnEntity phone = newColumn("phone", 1);
+    TableEntity table =
+        withColumns(
+            createTableEntity(
+                RandomIdGenerator.INSTANCE.nextId(),
+                Namespace.of(METALAKE_NAME, "catalog1", "schema1"),
+                "table1",
+                AUDIT_INFO),
+            id,
+            phone);
+    backend.insert(table, false);
+    createAndInsertTagEntity("pii", "comment", METALAKE_NAME);
+    TagMetaService service = TagMetaService.getInstance();
+    assignTags(
+        service, columnIdent(table, "phone"), Entity.EntityType.COLUMN, TagValue.noValue("pii"));
+
+    // Columns were added, dropped or renamed in the source catalog, or differ by case.
+    for (Set<String> columns :
+        List.of(
+            Set.of("id", "phone", "email"),
+            Set.of("id"),
+            Set.<String>of(),
+            Set.of("id", "mobile"),
+            Set.of("id", "PHONE"))) {
+      assertTrue(service.listTableTags(table.nameIdentifier(), columns).isEmpty(), "" + columns);
+    }
+    // The table or one of its parents is not stored.
+    for (NameIdentifier missing :
+        List.of(
+            NameIdentifier.of(METALAKE_NAME, "catalog1", "schema1", "table2"),
+            NameIdentifier.of(METALAKE_NAME, "catalog1", "schema2", "table1"),
+            NameIdentifier.of(METALAKE_NAME, "catalog2", "schema1", "table1"),
+            NameIdentifier.of(METALAKE_NAME + "_2", "catalog1", "schema1", "table1"))) {
+      assertTrue(service.listTableTags(missing, Set.of("id", "phone")).isEmpty(), "" + missing);
+    }
+
+    // A renamed column keeps its ID and its tags; a new column with the old name has none.
+    TableMetaService.getInstance()
+        .updateTable(
+            table.nameIdentifier(),
+            (TableEntity old) ->
+                withColumns(
+                    old, id, copyColumn(phone, "mobile", phone.id()), newColumn("phone", 2)));
+    assertTrue(service.listTableTags(table.nameIdentifier(), Set.of("id", "phone")).isEmpty());
+    Map<NameIdentifier, List<TagEntity>> tags =
+        service
+            .listTableTags(table.nameIdentifier(), Set.of("id", "mobile", "phone"))
+            .orElseThrow();
+    assertEquals(Map.of("pii", Set.of()), assignedValues(tags).get(columnIdent(table, "mobile")));
+    assertEquals(List.of(), tags.get(columnIdent(table, "phone")));
+
+    // A dropped column no longer counts.
+    TableMetaService.getInstance()
+        .updateTable(table.nameIdentifier(), (TableEntity old) -> withColumns(old, id));
+    assertEquals(
+        List.of(),
+        service
+            .listTableTags(table.nameIdentifier(), Set.of("id"))
+            .orElseThrow()
+            .get(columnIdent(table, "id")));
+  }
+
+  @TestTemplate
+  public void testListTableTagsOfAWideTable() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    createAndInsertCatalog(METALAKE_NAME, "catalog1");
+    createAndInsertSchema(METALAKE_NAME, "catalog1", "schema1");
+    ColumnEntity[] columns = new ColumnEntity[1001];
+    for (int i = 0; i < columns.length; i++) {
+      columns[i] = newColumn("column_" + i, i);
+    }
+    TableEntity table =
+        withColumns(
+            createTableEntity(
+                RandomIdGenerator.INSTANCE.nextId(),
+                Namespace.of(METALAKE_NAME, "catalog1", "schema1"),
+                "table1",
+                AUDIT_INFO),
+            columns);
+    backend.insert(table, false);
+    createAndInsertTagEntity("stage", "comment", METALAKE_NAME);
+    TagMetaService service = TagMetaService.getInstance();
+    Map<NameIdentifier, Map<String, Set<String>>> expected = new LinkedHashMap<>();
+    for (int i = 0; i < columns.length; i += 100) {
+      NameIdentifier column = columnIdent(table, "column_" + i);
+      assignTags(service, column, Entity.EntityType.COLUMN, TagValue.of("stage", "value_" + i));
+      expected.put(column, Map.of("stage", Set.of("value_" + i)));
+    }
+
+    Map<NameIdentifier, List<TagEntity>> tags =
+        service
+            .listTableTags(
+                table.nameIdentifier(),
+                Arrays.stream(columns).map(ColumnEntity::name).collect(Collectors.toSet()))
+            .orElseThrow();
+
+    assertEquals(columns.length + 3, tags.size());
+    Map<NameIdentifier, Map<String, Set<String>>> actual = assignedValues(tags);
+    actual.values().removeIf(Map::isEmpty);
+    assertEquals(expected, actual);
+  }
+
+  @TestTemplate
   public void testListTagsForMetadataObject() throws IOException {
     testAssociateAndDisassociateTagsWithMetadataObject();
 
@@ -2588,6 +2788,27 @@ public class TestTagMetaService extends TestJDBCBackend {
     Assertions.assertThrows(
         NoSuchEntityException.class,
         () -> tagMetaService.getTagIdByTagName(metalakeId, "missing_tag"));
+  }
+
+  private static void assignTags(
+      TagMetaService service, NameIdentifier object, Entity.EntityType type, TagValue... tags)
+      throws IOException {
+    service.associateTagValuesWithMetadataObject(object, type, tags, new TagValue[0]);
+  }
+
+  private static Map<NameIdentifier, Map<String, Set<String>>> assignedValues(
+      Map<NameIdentifier, List<TagEntity>> tags) {
+    Map<NameIdentifier, Map<String, Set<String>>> values = new LinkedHashMap<>();
+    tags.forEach(
+        (object, assigned) ->
+            values.put(
+                object,
+                assigned.stream()
+                    .collect(
+                        Collectors.toMap(
+                            TagEntity::name,
+                            tag -> Set.of(tag.assignment().orElseThrow().values())))));
+    return values;
   }
 
   private void assertBatchTagAssignments(

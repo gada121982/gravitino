@@ -303,6 +303,16 @@ public class PolicyManager implements PolicyDispatcher {
     return objectPolicyResolver.resolve(metalake, metadataObjects);
   }
 
+  @Override
+  public Map<MetadataObject, PolicyEntity[]> listPolicyInfosForLoadedTable(
+      String metalake, MetadataObject table, List<MetadataObject> columns) {
+    checkMetalake(NameIdentifier.of(metalake), entityStore);
+    return objectPolicyResolver
+        .resolveLoadedTable(metalake, table, columns)
+        .orElseGet(
+            () -> PolicyDispatcher.super.listPolicyInfosForLoadedTable(metalake, table, columns));
+  }
+
   private PolicyEntity loadPolicyEntity(String metalake, String policyName) {
     try {
       return entityStore.get(

@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.storage.relational.service;
 
+import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -27,6 +28,7 @@ import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -40,6 +42,7 @@ import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
+import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationUpdate;
@@ -50,6 +53,7 @@ import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.policy.HiddenPolicyTag;
+import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
@@ -359,6 +363,66 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testListPoliciesOfTagsWithTheirCurrentVersion() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints first = createEndpoints(METALAKE, "domain_b", "policy_b");
+    RelationEndpoints second = createEndpoints(METALAKE, "domain_a", "policy_a");
+    // Two policies of one tag without a selector, and one policy of two tags.
+    backend.updateEntityRelations(relationUpdate(first, null, true));
+    backend.updateEntityRelations(
+        relationUpdate(new RelationEndpoints(first.tag, second.policy), null, true));
+    backend.updateEntityRelations(
+        relationUpdate(new RelationEndpoints(second.tag, first.policy), RISK_SELECTOR, true));
+    List<NameIdentifier> tags = List.of(first.tag.nameIdentifier(), second.tag.nameIdentifier());
+
+    List<RelationalEntity<?>> relations = listByTags(tags);
+
+    Assertions.assertEquals(
+        List.of("domain_a -> policy_b", "domain_b -> policy_a", "domain_b -> policy_b"),
+        relations.stream()
+            .map(relation -> relation.source().name() + " -> " + relation.targetEntity().name())
+            .collect(Collectors.toList()));
+    Assertions.assertEquals(
+        List.of(Optional.of(RISK_SELECTOR), Optional.empty(), Optional.empty()),
+        relations.stream().map(RelationalEntity::relationValue).collect(Collectors.toList()));
+    Assertions.assertSame(relations.get(0).targetEntity(), relations.get(2).targetEntity());
+    for (RelationalEntity<?> relation : relations) {
+      Assertions.assertEquals(
+          PolicyMetaService.getInstance()
+              .getPolicyByIdentifier(((PolicyEntity) relation.targetEntity()).nameIdentifier()),
+          relation.targetEntity());
+    }
+
+    // A changed policy is returned with its new version only.
+    PolicyEntity changed =
+        PolicyEntity.builder()
+            .withId(first.policy.id())
+            .withNamespace(first.policy.namespace())
+            .withName(first.policy.name())
+            .withPolicyType(first.policy.policyType())
+            .withComment("changed")
+            .withEnabled(false)
+            .withContent(
+                PolicyContents.custom(
+                    ImmutableMap.of("rule", "new"), Set.of(MetadataObject.Type.TABLE), null))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    backend.update(first.policy.nameIdentifier(), Entity.EntityType.POLICY, ignored -> changed);
+    relations = listByTags(tags);
+    Assertions.assertEquals(3, relations.size());
+    Assertions.assertEquals(changed, relations.get(0).targetEntity());
+    Assertions.assertEquals(changed, relations.get(2).targetEntity());
+
+    // A deleted policy is gone, the others stay.
+    backend.delete(first.policy.nameIdentifier(), Entity.EntityType.POLICY, false);
+    Assertions.assertEquals(
+        List.of("policy_a"),
+        listByTags(tags).stream()
+            .map(relation -> relation.targetEntity().name())
+            .collect(Collectors.toList()));
+  }
+
+  @TestTemplate
   public void testUpdateRelationsRollsBackOnFailure() throws IOException {
     createAndInsertMakeLake(METALAKE);
     TagEntity tag = createAssociation(METALAKE, "domain", "retention");
@@ -643,6 +707,11 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
                           endpoints.policy.nameIdentifier(), Entity.EntityType.TAG, null)
                     },
                     new RelationEdgeTarget[0])));
+  }
+
+  private List<RelationalEntity<?>> listByTags(List<NameIdentifier> tags) throws IOException {
+    return backend.batchListEntitiesByRelation(
+        SupportsRelationOperations.Type.POLICY_TAG_REL, tags, Entity.EntityType.TAG);
   }
 
   private TagEntity createAssociation(String metalake, String tagName, String policyName)

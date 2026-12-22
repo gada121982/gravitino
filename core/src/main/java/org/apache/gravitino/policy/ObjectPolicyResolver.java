@@ -28,6 +28,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
@@ -112,48 +113,25 @@ public class ObjectPolicyResolver {
     if (metadataObjects.isEmpty()) {
       return new LinkedHashMap<>();
     }
-    Map<MetadataObject, ResolvedTag[]> tagsByObject =
-        effectiveTagResolver.resolveWithSources(metalake, metadataObjects);
-    Map<String, NameIdentifier> tagIdentifiers = new LinkedHashMap<>();
-    tagsByObject
-        .values()
-        .forEach(
-            tags -> {
-              for (ResolvedTag resolvedTag : tags) {
-                TagEntity tag = resolvedTag.tag();
-                tagIdentifiers.putIfAbsent(
-                    tag.name(), NameIdentifierUtil.ofTag(metalake, tag.name()));
-              }
-            });
-    List<RelationalEntity<?>> relations =
-        tagIdentifiers.isEmpty()
-            ? Collections.emptyList()
-            : loadRelations(new ArrayList<>(tagIdentifiers.values()), metadataObjects);
-    Map<String, List<Integer>> relationPositionsByTag = new LinkedHashMap<>();
-    for (int i = 0; i < relations.size(); i++) {
-      relationPositionsByTag
-          .computeIfAbsent(relations.get(i).source().name(), ignored -> new ArrayList<>())
-          .add(i);
-    }
-    Map<MetadataObject, PolicyEntity[]> result = new LinkedHashMap<>();
-    tagsByObject.forEach(
-        (object, tags) -> {
-          // Retain relation order while visiting only relations for this object's effective tags.
-          List<RelationalEntity<?>> objectRelations =
-              Arrays.stream(tags)
-                  .map(resolvedTag -> resolvedTag.tag().name())
-                  .distinct()
-                  .flatMap(
-                      name ->
-                          relationPositionsByTag
-                              .getOrDefault(name, Collections.emptyList())
-                              .stream())
-                  .sorted()
-                  .map(relations::get)
-                  .collect(Collectors.toList());
-          result.put(object, policies(selectMatches(tags, objectRelations)));
-        });
-    return result;
+    return selectPolicies(
+        metalake, effectiveTagResolver.resolveWithSources(metalake, metadataObjects));
+  }
+
+  /**
+   * Resolves effective policies of a table and its columns for a caller that has just loaded the
+   * table from its source catalog. See {@link EffectiveTagResolver#resolveLoadedTableWithSources}.
+   *
+   * @param metalake the metalake name
+   * @param table the loaded table
+   * @param columns all columns of the loaded table
+   * @return policies keyed by every column and the table, or empty if the store cannot answer for
+   *     this table without a new load from the source catalog
+   */
+  public Optional<Map<MetadataObject, PolicyEntity[]>> resolveLoadedTable(
+      String metalake, MetadataObject table, List<MetadataObject> columns) {
+    return effectiveTagResolver
+        .resolveLoadedTableWithSources(metalake, table, columns)
+        .map(tagsByObject -> selectPolicies(metalake, tagsByObject));
   }
 
   /**
@@ -182,6 +160,50 @@ public class ObjectPolicyResolver {
               .sorted(Comparator.comparingLong(PolicyEntity::id))
               .collect(Collectors.toList());
         });
+  }
+
+  private Map<MetadataObject, PolicyEntity[]> selectPolicies(
+      String metalake, Map<MetadataObject, ResolvedTag[]> tagsByObject) {
+    Map<String, NameIdentifier> tagIdentifiers = new LinkedHashMap<>();
+    tagsByObject
+        .values()
+        .forEach(
+            tags -> {
+              for (ResolvedTag resolvedTag : tags) {
+                TagEntity tag = resolvedTag.tag();
+                tagIdentifiers.putIfAbsent(
+                    tag.name(), NameIdentifierUtil.ofTag(metalake, tag.name()));
+              }
+            });
+    List<RelationalEntity<?>> relations =
+        tagIdentifiers.isEmpty()
+            ? Collections.emptyList()
+            : loadRelations(new ArrayList<>(tagIdentifiers.values()), tagsByObject.keySet());
+    Map<String, List<Integer>> relationPositionsByTag = new LinkedHashMap<>();
+    for (int i = 0; i < relations.size(); i++) {
+      relationPositionsByTag
+          .computeIfAbsent(relations.get(i).source().name(), ignored -> new ArrayList<>())
+          .add(i);
+    }
+    Map<MetadataObject, PolicyEntity[]> result = new LinkedHashMap<>();
+    tagsByObject.forEach(
+        (object, tags) -> {
+          // Retain relation order while visiting only relations for this object's effective tags.
+          List<RelationalEntity<?>> objectRelations =
+              Arrays.stream(tags)
+                  .map(resolvedTag -> resolvedTag.tag().name())
+                  .distinct()
+                  .flatMap(
+                      name ->
+                          relationPositionsByTag
+                              .getOrDefault(name, Collections.emptyList())
+                              .stream())
+                  .sorted()
+                  .map(relations::get)
+                  .collect(Collectors.toList());
+          result.put(object, policies(selectMatches(tags, objectRelations)));
+        });
+    return result;
   }
 
   private Match[] resolveMatches(

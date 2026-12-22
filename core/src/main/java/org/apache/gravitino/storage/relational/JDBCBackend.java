@@ -323,6 +323,12 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   }
 
   @Override
+  public Optional<Map<NameIdentifier, List<TagEntity>>> listTableTags(
+      NameIdentifier table, Set<String> columnNames) {
+    return TagMetaService.getInstance().listTableTags(table, columnNames);
+  }
+
+  @Override
   public <E extends Entity & HasIdentifier> E get(
       NameIdentifier ident, Entity.EntityType entityType)
       throws NoSuchEntityException, IOException {

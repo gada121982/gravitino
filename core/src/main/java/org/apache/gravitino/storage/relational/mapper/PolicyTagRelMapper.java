@@ -20,9 +20,12 @@ package org.apache.gravitino.storage.relational.mapper;
 
 import java.util.List;
 import org.apache.gravitino.storage.relational.po.PolicyTagRelPO;
+import org.apache.gravitino.storage.relational.po.TagPolicyPO;
 import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Result;
+import org.apache.ibatis.annotations.Results;
 import org.apache.ibatis.annotations.SelectProvider;
 import org.apache.ibatis.annotations.UpdateProvider;
 
@@ -32,14 +35,36 @@ public interface PolicyTagRelMapper {
   String POLICY_TAG_RELATION_TABLE_NAME = "policy_tag_relation_meta";
 
   /**
-   * Lists active policy-to-tag relations for the given tag names in a metalake.
+   * Lists the active policies bound to the given tag names in a metalake, each with its current
+   * version. A policy bound to several of the tags has one row for each of them.
    *
    * @param metalakeName The metalake name.
    * @param tagNames The tag names.
-   * @return The active policy-to-tag relations.
+   * @return The policies in tag name, policy name order.
    */
-  @SelectProvider(type = PolicyTagRelSQLProviderFactory.class, method = "listByTagNames")
-  List<PolicyTagRelPO> listByTagNames(
+  @Results({
+    @Result(property = "tagName", column = "tag_name"),
+    @Result(property = "selector", column = "selector"),
+    @Result(property = "policyId", column = "policy_id"),
+    @Result(property = "policyName", column = "policy_name"),
+    @Result(property = "policyType", column = "policy_type"),
+    @Result(property = "metalakeId", column = "metalake_id"),
+    @Result(property = "auditInfo", column = "audit_info"),
+    @Result(property = "currentVersion", column = "current_version"),
+    @Result(property = "lastVersion", column = "last_version"),
+    @Result(property = "occVersion", column = "occ_version"),
+    @Result(property = "deletedAt", column = "deleted_at"),
+    @Result(property = "policyVersionPO.id", column = "id"),
+    @Result(property = "policyVersionPO.metalakeId", column = "version_metalake_id"),
+    @Result(property = "policyVersionPO.policyId", column = "version_policy_id"),
+    @Result(property = "policyVersionPO.version", column = "version"),
+    @Result(property = "policyVersionPO.policyComment", column = "policy_comment"),
+    @Result(property = "policyVersionPO.enabled", column = "enabled"),
+    @Result(property = "policyVersionPO.content", column = "content"),
+    @Result(property = "policyVersionPO.deletedAt", column = "version_deleted_at")
+  })
+  @SelectProvider(type = PolicyTagRelSQLProviderFactory.class, method = "listPoliciesByTagNames")
+  List<TagPolicyPO> listPoliciesByTagNames(
       @Param("metalakeName") String metalakeName, @Param("tagNames") List<String> tagNames);
 
   /**

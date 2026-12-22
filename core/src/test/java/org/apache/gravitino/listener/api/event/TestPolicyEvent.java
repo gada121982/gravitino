@@ -31,8 +31,10 @@ import java.util.Map;
 import java.util.Objects;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
+import org.apache.gravitino.hook.PolicyHookDispatcher;
 import org.apache.gravitino.listener.DummyEventListener;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.PolicyEventDispatcher;
@@ -339,6 +341,37 @@ public class TestPolicyEvent {
         0, ((ListPolicyInfosForMetadataObjectEvent) listener.popPostEvent()).resultCount());
     Assertions.assertEquals(
         1, ((ListPolicyInfosForMetadataObjectEvent) listener.popPostEvent()).resultCount());
+  }
+
+  @Test
+  void testListPolicyInfosForLoadedTableEmitsEventsForTheTableAndItsColumns() {
+    MetadataObject table = MetadataObjects.of("catalog.schema", "table", MetadataObject.Type.TABLE);
+    MetadataObject column =
+        MetadataObjects.of(table.fullName(), "column", MetadataObject.Type.COLUMN);
+    PolicyDispatcher delegate = mock(PolicyDispatcher.class);
+    when(delegate.listPolicyInfosForLoadedTable("metalake", table, List.of(column)))
+        .thenReturn(Map.of(column, new PolicyEntity[] {policy}, table, new PolicyEntity[0]))
+        .thenThrow(new GravitinoRuntimeException("failed"));
+    DummyEventListener listener = new DummyEventListener();
+    PolicyDispatcher dispatcher =
+        new PolicyEventDispatcher(
+            new EventBus(List.of(listener)), new PolicyHookDispatcher(delegate));
+
+    Map<MetadataObject, PolicyEntity[]> result =
+        dispatcher.listPolicyInfosForLoadedTable("metalake", table, List.of(column));
+
+    Assertions.assertEquals(1, result.get(column).length);
+    Assertions.assertEquals(0, result.get(table).length);
+    Assertions.assertEquals(
+        0, ((ListPolicyInfosForMetadataObjectEvent) listener.popPostEvent()).resultCount());
+    Assertions.assertEquals(
+        1, ((ListPolicyInfosForMetadataObjectEvent) listener.popPostEvent()).resultCount());
+
+    Assertions.assertThrows(
+        GravitinoRuntimeException.class,
+        () -> dispatcher.listPolicyInfosForLoadedTable("metalake", table, List.of(column)));
+    Assertions.assertEquals(
+        ListPolicyInfosForMetadataObjectFailureEvent.class, listener.popPostEvent().getClass());
   }
 
   @Test

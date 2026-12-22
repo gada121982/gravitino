@@ -56,6 +56,7 @@ import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsDomainOperations;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.SupportsTableIdLookup;
+import org.apache.gravitino.SupportsTableTagLookup;
 import org.apache.gravitino.cache.BaseEntityCache;
 import org.apache.gravitino.cache.CacheFactory;
 import org.apache.gravitino.cache.CachedEntityIdResolver;
@@ -102,6 +103,7 @@ import org.slf4j.LoggerFactory;
 public class RelationalEntityStore
     implements EntityStore,
         SupportsTableIdLookup,
+        SupportsTableTagLookup,
         SupportsRelationOperations,
         SupportsDomainOperations,
         SupportsEntityChangeLog {
@@ -459,6 +461,13 @@ public class RelationalEntityStore
       return cachedId.get();
     }
     return backend.getTableId(ident);
+  }
+
+  @Override
+  public Optional<Map<NameIdentifier, List<TagEntity>>> listTableTags(
+      NameIdentifier table, Set<String> columnNames) throws IOException {
+    // Tag assignments are not cached, and cached names or columns could be behind another node.
+    return backend.listTableTags(table, columnNames);
   }
 
   @Override

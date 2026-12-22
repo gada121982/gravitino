@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.storage.relational.mapper;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -97,6 +98,23 @@ public interface TagMetadataObjectRelMapper {
       @Param("metalakeName") String metalakeName,
       @Param("metadataObjectIds") List<Long> metadataObjectIds,
       @Param("metadataObjectType") String metadataObjectType);
+
+  /**
+   * Selects tag assignment rows for objects of several types. An ID can belong to objects of
+   * different types, so callers have to match the ID and the type of a row.
+   *
+   * @param metalakeName the metalake containing the objects
+   * @param metadataObjectIds the source object IDs
+   * @param metadataObjectTypes the source object types
+   * @return the tag rows with source IDs and types
+   */
+  @SelectProvider(
+      type = TagMetadataObjectRelSQLProviderFactory.class,
+      method = "listTagPOsByMetadataObjectIdsAndTypes")
+  List<TagRelationTagPO> listTagPOsByMetadataObjectIdsAndTypes(
+      @Param("metalakeName") String metalakeName,
+      @Param("metadataObjectIds") List<Long> metadataObjectIds,
+      @Param("metadataObjectTypes") Collection<String> metadataObjectTypes);
 
   @SelectProvider(
       type = TagMetadataObjectRelSQLProviderFactory.class,

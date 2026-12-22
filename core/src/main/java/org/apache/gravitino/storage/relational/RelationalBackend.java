@@ -21,7 +21,9 @@ package org.apache.gravitino.storage.relational;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.annotation.Nullable;
@@ -36,16 +38,22 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.SupportsDomainOperations;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.SupportsTableIdLookup;
+import org.apache.gravitino.SupportsTableTagLookup;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
+import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 
 /** Interface defining the operations for a Relation Backend. */
 public interface RelationalBackend
-    extends Closeable, SupportsRelationOperations, SupportsDomainOperations, SupportsTableIdLookup {
+    extends Closeable,
+        SupportsRelationOperations,
+        SupportsDomainOperations,
+        SupportsTableIdLookup,
+        SupportsTableTagLookup {
 
   /**
    * Resolves a table ID, retaining full reads for backends without a lightweight implementation.
@@ -58,6 +66,21 @@ public interface RelationalBackend
   @Override
   default long getTableId(NameIdentifier identifier) throws IOException {
     return get(identifier, Entity.EntityType.TABLE).id();
+  }
+
+  /**
+   * Reads the tags of a table and of what it inherits from. A backend without a lightweight
+   * implementation answers with an empty result, and callers then read the tags object by object.
+   *
+   * @param table the full table identifier
+   * @param columnNames the names of all columns that the table has now
+   * @return the tags by object, or empty if this backend cannot answer
+   * @throws IOException if the lookup fails
+   */
+  @Override
+  default Optional<Map<NameIdentifier, List<TagEntity>>> listTableTags(
+      NameIdentifier table, Set<String> columnNames) throws IOException {
+    return Optional.empty();
   }
 
   /** Loads a retained Semantic Model snapshot or the latest saved revision. */

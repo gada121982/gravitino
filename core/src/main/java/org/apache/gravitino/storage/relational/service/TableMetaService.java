@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import javax.annotation.Nullable;
@@ -134,6 +135,28 @@ public class TableMetaService {
       baseMetricName = "getTableIdByIdentifier")
   public long getTableIdByIdentifier(NameIdentifier identifier) {
     return getTablePOByIdentifier(identifier).getTableId();
+  }
+
+  /**
+   * Reads the IDs and the current columns of a table in one statement. The database resolves every
+   * name, so the result does not depend on parent IDs cached by this node.
+   *
+   * @param identifier the full table identifier
+   * @return the table with its columns, or empty if the table or one of its parents is not stored
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "findTableWithColumns")
+  public Optional<TablePO> findTableWithColumns(NameIdentifier identifier) {
+    NameIdentifierUtil.checkTable(identifier);
+    try {
+      return Optional.ofNullable(
+          SessionUtils.getWithoutCommit(
+              TableMetaMapper.class, mapper -> snapshotOps.getPOByFullName(mapper, identifier)));
+    } catch (NoSuchEntityException e) {
+      // The catalog or the schema is not stored.
+      return Optional.empty();
+    }
   }
 
   @Monitored(

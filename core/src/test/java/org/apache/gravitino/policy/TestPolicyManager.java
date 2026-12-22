@@ -54,6 +54,7 @@ import com.google.common.collect.Lists;
 import java.io.File;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -61,6 +62,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.io.FileUtils;
@@ -91,10 +93,12 @@ import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.SupportsTableNameResolution;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
+import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.function.FunctionDefinition;
@@ -121,12 +125,21 @@ import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.RandomIdGenerator;
+import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.tag.TagManager;
 import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.RaceTestUtils;
+import org.apache.ibatis.executor.Executor;
+import org.apache.ibatis.mapping.MappedStatement;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
+import org.apache.ibatis.session.ResultHandler;
+import org.apache.ibatis.session.RowBounds;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -1165,6 +1178,233 @@ public class TestPolicyManager {
   }
 
   @Test
+  void testLoadedTableHasTheSamePoliciesWithoutAnotherLoad() throws IOException {
+    NameIdentifier table = putTable(SCHEMA, "loaded_table", "id", "phone", "region");
+    MetadataObject tableObject =
+        NameIdentifierUtil.toMetadataObject(table, Entity.EntityType.TABLE);
+    List<MetadataObject> columns = columnsOf(tableObject, "id", "phone", "region");
+    try {
+      associatePolicyThroughTag(
+          createNormalizationPolicy("on_catalog"),
+          MetadataObjects.of(null, CATALOG, MetadataObject.Type.CATALOG));
+      associatePolicyThroughTag(
+          createNormalizationPolicy("on_schema"),
+          MetadataObjects.of(CATALOG, SCHEMA, MetadataObject.Type.SCHEMA));
+      associatePolicyThroughTag(createNormalizationPolicy("on_table"), tableObject);
+      associatePolicyThroughTag(createNormalizationPolicy("on_phone"), columns.get(1));
+      PolicyEntity disabled = createNormalizationPolicy("disabled");
+      associatePolicyThroughTag(disabled, tableObject);
+      policyManager.disablePolicy(METALAKE, disabled.name());
+      // The nearest value of a tag wins: "region" replaces the value that the table assigns.
+      tagManager.createTag(METALAKE, "stage", null, null);
+      tagManager.addPolicyForTag(
+          METALAKE,
+          "stage",
+          createNormalizationPolicy("for_prod").name(),
+          TagValueSelector.of("prod"));
+      tagManager.associateTagValuesForMetadataObject(
+          METALAKE, tableObject, new TagValue[] {TagValue.of("stage", "prod")}, null);
+      tagManager.associateTagValuesForMetadataObject(
+          METALAKE, columns.get(2), new TagValue[] {TagValue.of("stage", "test")}, null);
+      List<MetadataObject> objects = new ArrayList<>(columns);
+      objects.add(tableObject);
+      Map<MetadataObject, PolicyEntity[]> expected =
+          policyManager.listPolicyInfosForMetadataObjects(METALAKE, objects);
+      Mockito.clearInvocations(tableDispatcher);
+
+      List<String> reads = new ArrayList<>();
+      Map<MetadataObject, PolicyEntity[]> actual =
+          recordReads(
+              reads,
+              () -> policyManager.listPolicyInfosForLoadedTable(METALAKE, tableObject, columns));
+
+      assertSamePolicies(expected, actual);
+      Assertions.assertEquals(
+          Map.of("on_catalog", true, "on_schema", true, "on_table", true, "for_prod", true),
+          inheritedByName(actual.get(columns.get(0))));
+      Assertions.assertEquals(
+          Map.of(
+              "on_catalog", true,
+              "on_schema", true,
+              "on_table", true,
+              "for_prod", true,
+              "on_phone", false),
+          inheritedByName(actual.get(columns.get(1))));
+      Assertions.assertEquals(
+          Map.of("on_catalog", true, "on_schema", true, "on_table", true),
+          inheritedByName(actual.get(columns.get(2))));
+      Assertions.assertEquals(
+          Map.of("on_catalog", true, "on_schema", true, "on_table", false, "for_prod", false),
+          inheritedByName(actual.get(tableObject)));
+      Mockito.verifyNoInteractions(tableDispatcher);
+      Assertions.assertEquals(
+          List.of(
+              "selectTableWithColumnsByFullQualifiedName",
+              "listTagPOsByMetadataObjectIdsAndTypes",
+              "listPoliciesByTagNames"),
+          reads);
+    } finally {
+      entityStore.delete(table, Entity.EntityType.TABLE);
+    }
+  }
+
+  @Test
+  void testLoadedTableRefreshesStoredColumnsThatAreOutOfDate() throws IOException {
+    NameIdentifier table = putTable(SCHEMA, "changed_table", "id", "dropped");
+    MetadataObject tableObject =
+        NameIdentifierUtil.toMetadataObject(table, Entity.EntityType.TABLE);
+    // The source catalog has a new column and dropped another one since the table was stored.
+    List<MetadataObject> columns = columnsOf(tableObject, "id", "added");
+    try {
+      associatePolicyThroughTag(createNormalizationPolicy("on_table"), tableObject);
+      associatePolicyThroughTag(
+          createNormalizationPolicy("on_dropped"), columnsOf(tableObject, "dropped").get(0));
+      Mockito.clearInvocations(tableDispatcher);
+      when(tableDispatcher.loadTable(table))
+          .thenAnswer(
+              invocation -> {
+                entityStore.update(
+                    table,
+                    TableEntity.class,
+                    Entity.EntityType.TABLE,
+                    stored ->
+                        TableEntity.builder()
+                            .withId(stored.id())
+                            .withName(stored.name())
+                            .withNamespace(stored.namespace())
+                            .withColumns(List.of(stored.columns().get(0), newColumn("added", 1)))
+                            .withAuditInfo(stored.auditInfo())
+                            .build());
+                return null;
+              });
+
+      Map<MetadataObject, PolicyEntity[]> actual =
+          policyManager.listPolicyInfosForLoadedTable(METALAKE, tableObject, columns);
+
+      Mockito.verify(tableDispatcher, Mockito.times(1)).loadTable(table);
+      Assertions.assertEquals(
+          Map.of("on_table", true), inheritedByName(actual.get(columns.get(0))));
+      Assertions.assertEquals(
+          Map.of("on_table", true), inheritedByName(actual.get(columns.get(1))));
+      Assertions.assertEquals(Map.of("on_table", false), inheritedByName(actual.get(tableObject)));
+
+      // Once refreshed, the stored columns are trusted.
+      assertSamePolicies(
+          actual, policyManager.listPolicyInfosForLoadedTable(METALAKE, tableObject, columns));
+      Mockito.verify(tableDispatcher, Mockito.times(1)).loadTable(table);
+    } finally {
+      Mockito.doReturn(null).when(tableDispatcher).loadTable(any());
+      entityStore.delete(table, Entity.EntityType.TABLE);
+    }
+  }
+
+  @Test
+  void testLoadedTableInNestedSchemaInheritsFromEveryAncestorSchema() throws IOException {
+    NameIdentifier parent = NameIdentifier.of(METALAKE, CATALOG, "outer");
+    NameIdentifier nested = NameIdentifier.of(METALAKE, CATALOG, "outer:inner");
+    putSchema(parent);
+    putSchema(nested);
+    NameIdentifier table = putTable(nested.name(), "nested_table", "id");
+    MetadataObject tableObject =
+        NameIdentifierUtil.toMetadataObject(table, Entity.EntityType.TABLE);
+    List<MetadataObject> columns = columnsOf(tableObject, "id");
+    try {
+      associatePolicyThroughTag(
+          createNormalizationPolicy("on_outer"),
+          NameIdentifierUtil.toMetadataObject(parent, Entity.EntityType.SCHEMA));
+      associatePolicyThroughTag(
+          createNormalizationPolicy("on_inner"),
+          NameIdentifierUtil.toMetadataObject(nested, Entity.EntityType.SCHEMA));
+
+      Map<MetadataObject, PolicyEntity[]> actual =
+          policyManager.listPolicyInfosForLoadedTable(METALAKE, tableObject, columns);
+
+      for (MetadataObject object : List.of(tableObject, columns.get(0))) {
+        Assertions.assertEquals(
+            Map.of("on_outer", true, "on_inner", true), inheritedByName(actual.get(object)));
+      }
+    } finally {
+      entityStore.delete(table, Entity.EntityType.TABLE);
+      entityStore.delete(nested, Entity.EntityType.SCHEMA);
+      entityStore.delete(parent, Entity.EntityType.SCHEMA);
+    }
+  }
+
+  @Test
+  void testLoadedTableNamesAreNormalized() throws IOException {
+    NameIdentifier table = putTable(SCHEMA, "normalized_table", "id");
+    MetadataObject canonical = NameIdentifierUtil.toMetadataObject(table, Entity.EntityType.TABLE);
+    try {
+      associatePolicyThroughTag(
+          createNormalizationPolicy("on_schema"),
+          MetadataObjects.of(CATALOG, SCHEMA, MetadataObject.Type.SCHEMA));
+      associatePolicyThroughTag(createNormalizationPolicy("on_table"), canonical);
+      associatePolicyThroughTag(
+          createNormalizationPolicy("on_id"), columnsOf(canonical, "id").get(0));
+      useCaseInsensitiveNames();
+      MetadataObject request =
+          MetadataObjects.of(
+              CATALOG + "." + SCHEMA.toUpperCase(Locale.ROOT),
+              "NORMALIZED_TABLE",
+              MetadataObject.Type.TABLE);
+      List<MetadataObject> columns = columnsOf(request, "ID");
+      Mockito.clearInvocations(tableDispatcher);
+
+      Map<MetadataObject, PolicyEntity[]> actual =
+          policyManager.listPolicyInfosForLoadedTable(METALAKE, request, columns);
+
+      Mockito.verifyNoInteractions(tableDispatcher);
+      Assertions.assertEquals(
+          Map.of("on_schema", true, "on_table", true, "on_id", false),
+          inheritedByName(actual.get(columns.get(0))));
+      Assertions.assertEquals(
+          Map.of("on_schema", true, "on_table", false), inheritedByName(actual.get(request)));
+      // Two names that the catalog treats as one cannot be told apart in the store.
+      policyManager.listPolicyInfosForLoadedTable(
+          METALAKE, request, columnsOf(request, "ID", "id"));
+      Mockito.verify(tableDispatcher).loadTable(any());
+    } finally {
+      entityStore.delete(table, Entity.EntityType.TABLE);
+    }
+  }
+
+  @Test
+  void testLoadedTableIsRefusedLikeAnyOtherLookup() {
+    MetadataObject table =
+        MetadataObjects.of(CATALOG + "." + SCHEMA, TABLE, MetadataObject.Type.TABLE);
+    List<MetadataObject> columns = columnsOf(table, COLUMN);
+    // A table that is neither stored nor in the source catalog.
+    MetadataObject missing =
+        MetadataObjects.of(CATALOG + "." + SCHEMA, "missing", MetadataObject.Type.TABLE);
+    Mockito.doThrow(new NoSuchTableException("missing"))
+        .when(tableDispatcher)
+        .loadTable(NameIdentifier.of(METALAKE, CATALOG, SCHEMA, "missing"));
+    Assertions.assertThrows(
+        NoSuchMetadataObjectException.class,
+        () ->
+            policyManager.listPolicyInfosForLoadedTable(
+                METALAKE, missing, columnsOf(missing, COLUMN)));
+    // A column of another table would be resolved without its own table.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForLoadedTable(METALAKE, missing, columns));
+    // A disabled catalog, which loading the table would have refused.
+    Mockito.doThrow(new CatalogNotInUseException("disabled"))
+        .when(backendCatalog)
+        .checkMetalakeAndCatalogInUse();
+    try {
+      Assertions.assertThrows(
+          CatalogNotInUseException.class,
+          () -> policyManager.listPolicyInfosForLoadedTable(METALAKE, table, columns));
+    } finally {
+      Mockito.doNothing().when(backendCatalog).checkMetalakeAndCatalogInUse();
+      Mockito.doReturn(null).when(tableDispatcher).loadTable(any());
+    }
+    Assertions.assertEquals(
+        2, policyManager.listPolicyInfosForLoadedTable(METALAKE, table, columns).size());
+  }
+
+  @Test
   public void testPolicyOperationsDoNotWaitForMetalakeTreeLock() throws Exception {
     String policyName = "policy_" + UUID.randomUUID().toString().replace("-", "");
     PolicyContent content =
@@ -1276,28 +1516,109 @@ public class TestPolicyManager {
 
   private static NameIdentifier putNormalizationTable(String tableName, String columnName)
       throws IOException {
-    AuditInfo audit = AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build();
-    ColumnEntity column =
-        ColumnEntity.builder()
-            .withId(idGenerator.nextId())
-            .withName(columnName)
-            .withPosition(0)
-            .withDataType(Types.IntegerType.get())
-            .withNullable(true)
-            .withAutoIncrement(false)
-            .withAuditInfo(audit)
-            .build();
-    NameIdentifier ident = NameIdentifier.of(METALAKE, CATALOG, SCHEMA, tableName);
+    return putTable(SCHEMA, tableName, columnName);
+  }
+
+  private static NameIdentifier putTable(String schemaName, String tableName, String... columnNames)
+      throws IOException {
+    List<ColumnEntity> columns = new ArrayList<>();
+    for (String columnName : columnNames) {
+      columns.add(newColumn(columnName, columns.size()));
+    }
+    NameIdentifier ident = NameIdentifier.of(METALAKE, CATALOG, schemaName, tableName);
     entityStore.put(
         TableEntity.builder()
             .withId(idGenerator.nextId())
             .withName(tableName)
             .withNamespace(ident.namespace())
-            .withColumns(Lists.newArrayList(column))
-            .withAuditInfo(audit)
+            .withColumns(columns)
+            .withAuditInfo(newAudit())
             .build(),
         false);
     return ident;
+  }
+
+  private static void putSchema(NameIdentifier ident) throws IOException {
+    entityStore.put(
+        SchemaEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(ident.name())
+            .withNamespace(ident.namespace())
+            .withAuditInfo(newAudit())
+            .build(),
+        false);
+  }
+
+  private static ColumnEntity newColumn(String name, int position) {
+    return ColumnEntity.builder()
+        .withId(idGenerator.nextId())
+        .withName(name)
+        .withPosition(position)
+        .withDataType(Types.IntegerType.get())
+        .withNullable(true)
+        .withAutoIncrement(false)
+        .withAuditInfo(newAudit())
+        .build();
+  }
+
+  private static AuditInfo newAudit() {
+    return AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build();
+  }
+
+  private static List<MetadataObject> columnsOf(MetadataObject table, String... names) {
+    return Arrays.stream(names)
+        .map(name -> MetadataObjects.of(table.fullName(), name, MetadataObject.Type.COLUMN))
+        .collect(Collectors.toList());
+  }
+
+  private static Map<String, Boolean> inheritedByName(PolicyEntity[] policies) {
+    return Arrays.stream(policies)
+        .collect(Collectors.toMap(PolicyEntity::name, policy -> policy.inherited().orElseThrow()));
+  }
+
+  private static void assertSamePolicies(
+      Map<MetadataObject, PolicyEntity[]> expected, Map<MetadataObject, PolicyEntity[]> actual) {
+    Assertions.assertEquals(List.copyOf(expected.keySet()), List.copyOf(actual.keySet()));
+    expected.forEach(
+        (object, policies) -> {
+          Assertions.assertArrayEquals(policies, actual.get(object), object.fullName());
+          Assertions.assertEquals(inheritedByName(policies), inheritedByName(actual.get(object)));
+        });
+  }
+
+  /** Runs an operation and adds the name of every statement that reads the entity store. */
+  private static <T> T recordReads(List<String> reads, Supplier<T> operation) {
+    var configuration =
+        SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().getConfiguration();
+    if (configuration.getInterceptors().stream().noneMatch(i -> i instanceof ReadRecorder)) {
+      configuration.addInterceptor(new ReadRecorder());
+    }
+    ReadRecorder.READS.set(reads);
+    try {
+      return operation.get();
+    } finally {
+      ReadRecorder.READS.remove();
+    }
+  }
+
+  /** Records the statements that the current thread runs. */
+  @Intercepts(
+      @Signature(
+          type = Executor.class,
+          method = "query",
+          args = {MappedStatement.class, Object.class, RowBounds.class, ResultHandler.class}))
+  public static class ReadRecorder implements Interceptor {
+    private static final ThreadLocal<List<String>> READS = new ThreadLocal<>();
+
+    /** {@inheritDoc} */
+    @Override
+    public Object intercept(Invocation invocation) throws Throwable {
+      if (READS.get() != null) {
+        String id = ((MappedStatement) invocation.getArgs()[0]).getId();
+        READS.get().add(id.substring(id.lastIndexOf('.') + 1));
+      }
+      return invocation.proceed();
+    }
   }
 
   private PolicyEntity createCustomPolicy(

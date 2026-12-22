@@ -18,25 +18,31 @@
  */
 package org.apache.gravitino.tag;
 
+import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.SupportsTableTagLookup;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.catalog.CapabilityHelpers;
 import org.apache.gravitino.connector.capability.Capability;
@@ -262,6 +268,82 @@ public class EffectiveTagResolver {
   }
 
   /**
+   * Resolves the effective tags of a table and its columns for a caller that has just loaded the
+   * table from its source catalog.
+   *
+   * <p>The result equals that of {@link #resolveWithSources(String, List)}, but the source catalog
+   * is not asked for the table a second time, and the tags are read in a fixed number of queries.
+   * This is only possible when the store holds the table with exactly the loaded columns, because
+   * the stored column IDs, which tags refer to, are then up to date. In any other case the result
+   * is empty, and the caller has to use {@link #resolveWithSources(String, List)}, which refreshes
+   * the stored columns first.
+   *
+   * @param metalake the metalake name
+   * @param table the loaded table
+   * @param columns all columns of the loaded table
+   * @return effective tags with sources keyed by every column and the table, or empty if the store
+   *     cannot answer for this table
+   */
+  public Optional<Map<MetadataObject, ResolvedTag[]>> resolveLoadedTableWithSources(
+      String metalake, MetadataObject table, List<MetadataObject> columns) {
+    // A nested schema also inherits from its ancestor schemas, which the lookup does not read.
+    if (!(entityStore instanceof SupportsTableTagLookup)
+        || MetadataObjectUtil.getParentMetadataObjects(table).size() != 2) {
+      return Optional.empty();
+    }
+    columns.forEach(
+        column ->
+            Preconditions.checkArgument(
+                table.equals(MetadataObjects.parent(column)),
+                "%s is not a column of %s",
+                column.fullName(),
+                table.fullName()));
+    // Loading the table from the source catalog would make this check.
+    checkCatalogInUse(metalake, table);
+
+    Map<MetadataObject, NameIdentifier> identifiers = new HashMap<>();
+    Function<MetadataObject, NameIdentifier> toIdentifier =
+        object ->
+            identifiers.computeIfAbsent(
+                object,
+                key ->
+                    MetadataObjectUtil.toEntityIdent(metalake, normalizeForLookup(metalake, key)));
+    Set<String> columnNames =
+        columns.stream()
+            .map(column -> toIdentifier.apply(column).name())
+            .collect(Collectors.toSet());
+    if (columnNames.size() != columns.size()) {
+      return Optional.empty();
+    }
+
+    Optional<Map<NameIdentifier, List<TagEntity>>> directTags;
+    try {
+      directTags =
+          ((SupportsTableTagLookup) entityStore)
+              .listTableTags(toIdentifier.apply(table), columnNames);
+    } catch (IOException e) {
+      LOG.error("Failed to resolve effective tags for table {}", table, e);
+      throw new RuntimeException(e);
+    }
+    return directTags.map(
+        tags -> {
+          Function<MetadataObject, List<TagEntity>> reader =
+              object -> {
+                NameIdentifier identifier = toIdentifier.apply(object);
+                List<TagEntity> assigned = tags.get(identifier);
+                // An unknown object must not look like one without tags.
+                Preconditions.checkState(
+                    assigned != null, "The tags of %s were not looked up", identifier);
+                return assigned;
+              };
+          Map<MetadataObject, ResolvedTag[]> result = new LinkedHashMap<>();
+          columns.forEach(column -> result.put(column, resolveWithSources(column, reader)));
+          result.put(table, resolveWithSources(table, reader));
+          return result;
+        });
+  }
+
+  /**
    * Resolves effective tags for an already normalized authorization target. Missing objects have no
    * direct assignments and can still inherit tags from their ancestors.
    *
@@ -317,6 +399,18 @@ public class EffectiveTagResolver {
       LOG.error("Failed to resolve effective tags for metadata object {}", object, e);
       throw new RuntimeException(e);
     }
+  }
+
+  private static void checkCatalogInUse(String metalake, MetadataObject table) {
+    NameIdentifier tableIdentifier = MetadataObjectUtil.toEntityIdent(metalake, table);
+    GravitinoEnv.getInstance()
+        .catalogManager()
+        .doWithCatalog(
+            NameIdentifierUtil.getCatalogIdentifier(tableIdentifier),
+            catalog -> {
+              catalog.checkMetalakeAndCatalogInUse();
+              return null;
+            });
   }
 
   private MetadataObject normalizeForLookup(String metalake, MetadataObject object) {

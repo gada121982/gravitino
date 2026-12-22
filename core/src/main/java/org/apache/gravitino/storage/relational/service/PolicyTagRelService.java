@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,9 +55,12 @@ import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
 import org.apache.gravitino.storage.relational.po.PolicyPO;
 import org.apache.gravitino.storage.relational.po.PolicyTagRelPO;
 import org.apache.gravitino.storage.relational.po.TagPO;
+import org.apache.gravitino.storage.relational.po.TagPolicyPO;
+import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.utils.NameIdentifierUtil;
+import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 
 /** JDBC metadata service for policy-to-tag relations. */
@@ -94,20 +98,14 @@ public class PolicyTagRelService {
     String metalake = anchors.get(0).namespace().level(0);
     List<String> anchorNames =
         anchors.stream().map(NameIdentifier::name).distinct().collect(Collectors.toList());
-    List<PolicyTagRelPO> relations =
-        SessionUtils.getWithoutCommit(
-            PolicyTagRelMapper.class,
-            mapper ->
-                anchorType == Entity.EntityType.TAG
-                    ? mapper.listByTagNames(metalake, anchorNames)
-                    : mapper.listByPolicyNames(metalake, anchorNames));
-    if (relations.isEmpty()) {
-      return Collections.emptyList();
+    if (anchorType == Entity.EntityType.TAG) {
+      return policyTargets(metalake, anchorNames);
     }
 
-    return anchorType == Entity.EntityType.TAG
-        ? policyTargets(metalake, relations)
-        : tagTargets(metalake, relations);
+    List<PolicyTagRelPO> relations =
+        SessionUtils.getWithoutCommit(
+            PolicyTagRelMapper.class, mapper -> mapper.listByPolicyNames(metalake, anchorNames));
+    return relations.isEmpty() ? Collections.emptyList() : tagTargets(metalake, relations);
   }
 
   /**
@@ -240,32 +238,26 @@ public class PolicyTagRelService {
     }
   }
 
-  private static List<RelationalEntity<?>> policyTargets(
-      String metalake, List<PolicyTagRelPO> relations) {
-    Set<String> policyNames =
-        relations.stream()
-            .map(PolicyTagRelPO::getPolicyName)
-            .collect(Collectors.toCollection(LinkedHashSet::new));
-    List<NameIdentifier> policyIdentifiers =
-        policyNames.stream()
-            .map(name -> NameIdentifierUtil.ofPolicy(metalake, name))
-            .collect(Collectors.toList());
-    Map<String, PolicyEntity> policies =
-        PolicyMetaService.getInstance().batchGetPolicyByIdentifier(policyIdentifiers).stream()
-            .collect(Collectors.toMap(PolicyEntity::name, policy -> policy));
+  private static List<RelationalEntity<?>> policyTargets(String metalake, List<String> tagNames) {
+    List<TagPolicyPO> rows =
+        SessionUtils.getWithoutCommit(
+            PolicyTagRelMapper.class, mapper -> mapper.listPoliciesByTagNames(metalake, tagNames));
 
+    // A policy bound to several of the tags has one row for each tag, but is converted only once.
+    Map<Long, PolicyEntity> policies = new HashMap<>();
     List<RelationalEntity<?>> result = new ArrayList<>();
-    for (PolicyTagRelPO relation : relations) {
-      PolicyEntity policy = policies.get(relation.getPolicyName());
-      if (policy != null) {
-        result.add(
-            new RelationalEntity<>(
-                SupportsRelationOperations.Type.POLICY_TAG_REL,
-                NameIdentifierUtil.ofTag(metalake, relation.getTagName()),
-                Entity.EntityType.TAG,
-                policy,
-                relation.getSelector()));
-      }
+    for (TagPolicyPO row : rows) {
+      PolicyEntity policy =
+          policies.computeIfAbsent(
+              row.getPolicyId(),
+              ignored -> POConverters.fromPolicyPO(row, NamespaceUtil.ofPolicy(metalake)));
+      result.add(
+          new RelationalEntity<>(
+              SupportsRelationOperations.Type.POLICY_TAG_REL,
+              NameIdentifierUtil.ofTag(metalake, row.getTagName()),
+              Entity.EntityType.TAG,
+              policy,
+              row.getSelector()));
     }
     return result;
   }

@@ -19,6 +19,7 @@
 package org.apache.gravitino.storage.relational.mapper;
 
 import com.google.common.collect.ImmutableMap;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import javax.annotation.Nullable;
@@ -65,6 +66,14 @@ public class TagMetadataObjectRelSQLProviderFactory {
       @Param("metadataObjectType") String metadataObjectType) {
     return getProvider()
         .listTagPOsByMetadataObjectIdsAndType(metadataObjectIds, metadataObjectType);
+  }
+
+  /** Returns the SQL for a batched tag assignment lookup across object types. */
+  public static String listTagPOsByMetadataObjectIdsAndTypes(
+      @Param("metadataObjectIds") List<Long> metadataObjectIds,
+      @Param("metadataObjectTypes") Collection<String> metadataObjectTypes) {
+    return getProvider()
+        .listTagPOsByMetadataObjectIdsAndTypes(metadataObjectIds, metadataObjectTypes);
   }
 
   public static String getTagPOsByMetadataObjectAndTagName(

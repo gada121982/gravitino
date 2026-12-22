@@ -131,4 +131,10 @@ public class PolicyHookDispatcher implements PolicyDispatcher {
       String metalake, List<MetadataObject> metadataObjects) {
     return dispatcher.listPolicyInfosForMetadataObjects(metalake, metadataObjects);
   }
+
+  @Override
+  public Map<MetadataObject, PolicyEntity[]> listPolicyInfosForLoadedTable(
+      String metalake, MetadataObject table, List<MetadataObject> columns) {
+    return dispatcher.listPolicyInfosForLoadedTable(metalake, table, columns);
+  }
 }

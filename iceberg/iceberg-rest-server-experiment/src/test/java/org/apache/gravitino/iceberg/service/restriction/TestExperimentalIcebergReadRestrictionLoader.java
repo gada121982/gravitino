@@ -202,8 +202,11 @@ public class TestExperimentalIcebergReadRestrictionLoader {
     assertFalse(result.etagSeed().isPresent());
     ArgumentCaptor<MetadataObject> objects = ArgumentCaptor.forClass(MetadataObject.class);
     verify(dispatcher, times(4)).listPolicyInfosForMetadataObject(eq(METALAKE), objects.capture());
-    verify(dispatcher, times(1)).listPolicyInfosForMetadataObjects(eq(METALAKE), any());
-    // Columns come first so that checking the objects loads the table once, not twice.
+    // The dispatcher learns the loaded columns, so that it need not load the table again.
+    verify(dispatcher, times(1))
+        .listPolicyInfosForLoadedTable(
+            METALAKE, objects.getAllValues().get(3), objects.getAllValues().subList(0, 3));
+    // Columns come first so that a check of the objects loads the table once, not twice.
     for (int index = 0; index < 3; index++) {
       assertEquals(MetadataObject.Type.COLUMN, objects.getAllValues().get(index).type());
     }

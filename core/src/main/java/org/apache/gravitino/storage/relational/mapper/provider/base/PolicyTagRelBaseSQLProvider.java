@@ -23,6 +23,7 @@ import static org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper.
 import java.util.List;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.PolicyVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.po.PolicyTagRelPO;
@@ -31,16 +32,32 @@ import org.apache.ibatis.annotations.Param;
 /** Base SQL provider for policy-to-tag relations. */
 public class PolicyTagRelBaseSQLProvider {
 
-  /** Returns SQL for listing relations anchored by tag names. */
-  public String listByTagNames(
+  /** Returns SQL for listing the current policies of the given tag names. */
+  public String listPoliciesByTagNames(
       @Param("metalakeName") String metalakeName, @Param("tagNames") List<String> tagNames) {
-    return listRelations("tm.metalake_id", "tm.tag_name", "tagNames", "tagName");
+    return "<script>SELECT tm.tag_name, ptr.selector,"
+        + " pm.policy_id, pm.policy_name, pm.policy_type, pm.metalake_id, pm.audit_info,"
+        + " pm.current_version, pm.last_version, pm.occ_version, pm.deleted_at,"
+        + " pv.id, pv.metalake_id AS version_metalake_id, pv.policy_id AS version_policy_id,"
+        + " pv.version, pv.policy_comment, pv.enabled, pv.content,"
+        + " pv.deleted_at AS version_deleted_at"
+        + joins()
+        + " JOIN "
+        + PolicyVersionMapper.POLICY_VERSION_TABLE_NAME
+        + " pv ON pm.policy_id = pv.policy_id AND pm.current_version = pv.version"
+        + " AND pv.deleted_at = 0"
+        + anchors("tm.metalake_id", "tm.tag_name", "tagNames", "tagName")
+        + "</script>";
   }
 
   /** Returns SQL for listing relations anchored by policy names. */
   public String listByPolicyNames(
       @Param("metalakeName") String metalakeName, @Param("policyNames") List<String> policyNames) {
-    return listRelations("pm.metalake_id", "pm.policy_name", "policyNames", "policyName");
+    return "<script>"
+        + selectColumns()
+        + joins()
+        + anchors("pm.metalake_id", "pm.policy_name", "policyNames", "policyName")
+        + "</script>";
   }
 
   /** Returns SQL for getting one active relation. */
@@ -121,12 +138,10 @@ public class PolicyTagRelBaseSQLProvider {
     return DatabaseTimeSQL.MYSQL;
   }
 
-  private String listRelations(
+  /** The rows of the named tags or policies, in the order in which policies are applied. */
+  private String anchors(
       String metalakeIdColumn, String nameColumn, String collection, String item) {
-    return "<script>"
-        + selectColumns()
-        + joins()
-        + " WHERE "
+    return " WHERE "
         + metalakeIdColumn
         + " IN (SELECT mm.metalake_id FROM "
         + MetalakeMetaMapper.TABLE_NAME
@@ -141,8 +156,7 @@ public class PolicyTagRelBaseSQLProvider {
         + item
         + "}</foreach>"
         + activePredicates()
-        + " ORDER BY tm.tag_name, pm.policy_name"
-        + "</script>";
+        + " ORDER BY tm.tag_name, pm.policy_name";
   }
 
   private String selectColumns() {

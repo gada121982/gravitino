@@ -27,6 +27,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -36,6 +37,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityStore;
@@ -46,6 +49,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.SupportsTableTagLookup;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.CatalogTestUtils;
@@ -282,6 +286,47 @@ public class TestEffectiveTagResolver {
         Arrays.stream(withSources.get(second))
             .map(EffectiveTagResolver.ResolvedTag::tag)
             .toArray(TagEntity[]::new));
+  }
+
+  @Test
+  void testLoadedTableNeedsAStoreThatReportsEveryObject() throws Exception {
+    MetadataObject column =
+        MetadataObjects.of(
+            Arrays.asList("catalog", "schema", "table", "id"), MetadataObject.Type.COLUMN);
+    // A store without the lookup leaves the caller to the regular way.
+    Assertions.assertTrue(
+        resolver.resolveLoadedTableWithSources(METALAKE, TABLE, List.of(column)).isEmpty());
+
+    EntityStore entityStore =
+        mock(EntityStore.class, withSettings().extraInterfaces(SupportsTableTagLookup.class));
+    EffectiveTagResolver lookupResolver = new EffectiveTagResolver(entityStore);
+    NameIdentifier tableIdent = MetadataObjectUtil.toEntityIdent(METALAKE, TABLE);
+    TagEntity tag = tag(1L, "domain", TagAssignment.ofValues("finance"));
+    Map<NameIdentifier, List<TagEntity>> tags = new LinkedHashMap<>();
+    tags.put(MetadataObjectUtil.toEntityIdent(METALAKE, column), List.of());
+    tags.put(tableIdent, List.of());
+    tags.put(MetadataObjectUtil.toEntityIdent(METALAKE, SCHEMA), List.of(tag));
+    when(((SupportsTableTagLookup) entityStore).listTableTags(tableIdent, Set.of("id")))
+        .thenReturn(Optional.of(tags));
+    // Tags of an object that the store left out must not be taken for "no tags".
+    Assertions.assertThrows(
+        IllegalStateException.class,
+        () -> lookupResolver.resolveLoadedTableWithSources(METALAKE, TABLE, List.of(column)));
+
+    tags.put(MetadataObjectUtil.toEntityIdent(METALAKE, CATALOG), List.of());
+    Map<MetadataObject, EffectiveTagResolver.ResolvedTag[]> resolved =
+        lookupResolver
+            .resolveLoadedTableWithSources(METALAKE, TABLE, List.of(column))
+            .orElseThrow();
+    Assertions.assertEquals(List.of(column, TABLE), List.copyOf(resolved.keySet()));
+    resolved
+        .values()
+        .forEach(
+            effective -> {
+              Assertions.assertEquals(1, effective.length);
+              Assertions.assertEquals(SCHEMA, effective[0].source());
+              Assertions.assertTrue(effective[0].tag().inherited().orElseThrow());
+            });
   }
 
   @ParameterizedTest

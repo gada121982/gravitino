@@ -18,9 +18,10 @@
  */
 package org.apache.gravitino.storage.relational.po;
 
-/** A tag assignment row with the source metadata object ID. */
+/** A tag assignment row with the ID and the type of the source metadata object. */
 public class TagRelationTagPO extends TagPO {
   private Long metadataObjectId;
+  private String metadataObjectType;
 
   /**
    * @return the source metadata object ID
@@ -34,5 +35,19 @@ public class TagRelationTagPO extends TagPO {
    */
   public void setMetadataObjectId(Long metadataObjectId) {
     this.metadataObjectId = metadataObjectId;
+  }
+
+  /**
+   * @return the source metadata object type
+   */
+  public String getMetadataObjectType() {
+    return metadataObjectType;
+  }
+
+  /**
+   * @param metadataObjectType the source metadata object type
+   */
+  public void setMetadataObjectType(String metadataObjectType) {
+    this.metadataObjectType = metadataObjectType;
   }
 }

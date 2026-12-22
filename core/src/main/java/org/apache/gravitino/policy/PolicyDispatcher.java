@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.policy;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -180,5 +181,27 @@ public interface PolicyDispatcher {
     metadataObjects.forEach(
         object -> result.put(object, listPolicyInfosForMetadataObject(metalake, object)));
     return result;
+  }
+
+  /**
+   * Lists effective policies of a table and its columns for a caller that has just loaded the table
+   * from its source catalog.
+   *
+   * <p>The result equals that of {@link #listPolicyInfosForMetadataObjects} for the same objects.
+   * Knowing the loaded columns, an implementation may skip loading the table once more to find out
+   * whether they exist.
+   *
+   * @param metalake the metalake name
+   * @param table the loaded table
+   * @param columns all columns of the loaded table
+   * @return policies keyed by every column and the table, including empty results
+   */
+  default Map<MetadataObject, PolicyEntity[]> listPolicyInfosForLoadedTable(
+      String metalake, MetadataObject table, List<MetadataObject> columns) {
+    // Checking a column loads the table, and that load also covers the table object when it comes
+    // later. With the table first, the source catalog would be asked for it twice.
+    List<MetadataObject> objects = new ArrayList<>(columns);
+    objects.add(table);
+    return listPolicyInfosForMetadataObjects(metalake, objects);
   }
 }

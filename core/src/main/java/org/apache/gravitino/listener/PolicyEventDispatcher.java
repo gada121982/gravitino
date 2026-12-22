@@ -18,8 +18,10 @@
  */
 package org.apache.gravitino.listener;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.RelationalEntity;
@@ -289,14 +291,34 @@ public class PolicyEventDispatcher implements PolicyDispatcher {
   @Override
   public Map<MetadataObject, PolicyEntity[]> listPolicyInfosForMetadataObjects(
       String metalake, List<MetadataObject> metadataObjects) {
+    return listPolicyInfos(
+        metalake,
+        metadataObjects,
+        () -> dispatcher.listPolicyInfosForMetadataObjects(metalake, metadataObjects));
+  }
+
+  @Override
+  public Map<MetadataObject, PolicyEntity[]> listPolicyInfosForLoadedTable(
+      String metalake, MetadataObject table, List<MetadataObject> columns) {
+    List<MetadataObject> metadataObjects = new ArrayList<>(columns);
+    metadataObjects.add(table);
+    return listPolicyInfos(
+        metalake,
+        metadataObjects,
+        () -> dispatcher.listPolicyInfosForLoadedTable(metalake, table, columns));
+  }
+
+  private Map<MetadataObject, PolicyEntity[]> listPolicyInfos(
+      String metalake,
+      List<MetadataObject> metadataObjects,
+      Supplier<Map<MetadataObject, PolicyEntity[]>> operation) {
     metadataObjects.forEach(
         object ->
             eventBus.dispatchEvent(
                 new ListPolicyInfosForMetadataObjectPreEvent(
                     PrincipalUtils.getCurrentUserName(), metalake, object)));
     try {
-      Map<MetadataObject, PolicyEntity[]> results =
-          dispatcher.listPolicyInfosForMetadataObjects(metalake, metadataObjects);
+      Map<MetadataObject, PolicyEntity[]> results = operation.get();
       metadataObjects.forEach(
           object -> {
             PolicyEntity[] policies = results.get(object);

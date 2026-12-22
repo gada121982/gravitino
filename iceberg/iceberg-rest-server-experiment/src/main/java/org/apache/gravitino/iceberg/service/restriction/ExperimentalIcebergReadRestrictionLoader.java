@@ -108,7 +108,6 @@ public final class ExperimentalIcebergReadRestrictionLoader
         Entity.EntityType.SCHEMA);
     Schema schema = response.tableMetadata().schema();
     MetadataObject table = NameIdentifierUtil.toMetadataObject(tableName, Entity.EntityType.TABLE);
-    List<MetadataObject> objects = new ArrayList<>();
     Map<Integer, MetadataObject> columns = new LinkedHashMap<>();
     for (Types.NestedField field : schema.columns()) {
       NameIdentifier columnName =
@@ -118,16 +117,13 @@ public final class ExperimentalIcebergReadRestrictionLoader
               tableName.namespace().level(2),
               tableName.name(),
               field.name());
-      MetadataObject column =
-          NameIdentifierUtil.toMetadataObject(columnName, Entity.EntityType.COLUMN);
-      objects.add(column);
-      columns.put(field.fieldId(), column);
+      columns.put(
+          field.fieldId(),
+          NameIdentifierUtil.toMetadataObject(columnName, Entity.EntityType.COLUMN));
     }
-    // Checking a column loads the table, and that load also covers the table object when it comes
-    // later. With the table first, the source catalog would be asked for it twice.
-    objects.add(table);
     Map<MetadataObject, PolicyEntity[]> policies =
-        policyDispatcher.listPolicyInfosForMetadataObjects(metalake, objects);
+        policyDispatcher.listPolicyInfosForLoadedTable(
+            metalake, table, new ArrayList<>(columns.values()));
     PolicyEntity[] rowPolicies = policies.get(table);
     Map<Integer, PolicyEntity[]> maskPolicies = new LinkedHashMap<>();
     columns.forEach((fieldId, column) -> maskPolicies.put(fieldId, policies.get(column)));

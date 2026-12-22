@@ -49,10 +49,10 @@ public class PolicyTagRelSQLProviderFactory {
     return PROVIDERS.get(JDBCBackendType.fromString(databaseId));
   }
 
-  /** Delegates a tag-anchored list query. */
-  public static String listByTagNames(
+  /** Delegates a tag-anchored policy list query. */
+  public static String listPoliciesByTagNames(
       @Param("metalakeName") String metalakeName, @Param("tagNames") List<String> tagNames) {
-    return getProvider().listByTagNames(metalakeName, tagNames);
+    return getProvider().listPoliciesByTagNames(metalakeName, tagNames);
   }
 
   /** Delegates a policy-anchored list query. */
