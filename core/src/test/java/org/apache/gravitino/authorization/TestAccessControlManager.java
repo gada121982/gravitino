@@ -52,6 +52,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import java.io.File;
 import java.io.IOException;
@@ -62,6 +63,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
@@ -571,15 +573,26 @@ public class TestAccessControlManager {
   }
 
   @Test
-  public void testRoleExists() {
-    accessControlManager.createRole(
-        METALAKE, "existingRole", ImmutableMap.of(), Lists.newArrayList());
+  public void testCheckDirectRoleMemberships() {
+    Set<String> roles = ImmutableSet.of("heldRole", "otherRole", "not-exist");
+    accessControlManager.createRole(METALAKE, "heldRole", ImmutableMap.of(), Lists.newArrayList());
+    accessControlManager.createRole(METALAKE, "otherRole", ImmutableMap.of(), Lists.newArrayList());
+    accessControlManager.addUser(METALAKE, "roleHolder");
+    accessControlManager.grantRolesToUser(METALAKE, Lists.newArrayList("heldRole"), "roleHolder");
 
-    Assertions.assertTrue(accessControlManager.roleExists(METALAKE, "existingRole"));
-    Assertions.assertFalse(accessControlManager.roleExists(METALAKE, "not-exist"));
+    Assertions.assertEquals(
+        ImmutableMap.of("heldRole", true, "otherRole", false),
+        accessControlManager.checkDirectRoleMemberships(METALAKE, "roleHolder", roles));
+    Assertions.assertEquals(
+        ImmutableMap.of(),
+        accessControlManager.checkDirectRoleMemberships(METALAKE, "no-such-user", roles));
 
-    accessControlManager.deleteRole(METALAKE, "existingRole");
-    Assertions.assertFalse(accessControlManager.roleExists(METALAKE, "existingRole"));
+    accessControlManager.revokeRolesFromUser(
+        METALAKE, Lists.newArrayList("heldRole"), "roleHolder");
+    accessControlManager.deleteRole(METALAKE, "otherRole");
+    Assertions.assertEquals(
+        ImmutableMap.of("heldRole", false),
+        accessControlManager.checkDirectRoleMemberships(METALAKE, "roleHolder", roles));
   }
 
   @Test

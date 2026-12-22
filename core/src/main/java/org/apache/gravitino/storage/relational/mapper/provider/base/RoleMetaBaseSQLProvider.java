@@ -21,7 +21,9 @@ package org.apache.gravitino.storage.relational.mapper.provider.base;
 import static org.apache.gravitino.storage.relational.mapper.RoleMetaMapper.GROUP_ROLE_RELATION_TABLE_NAME;
 import static org.apache.gravitino.storage.relational.mapper.RoleMetaMapper.ROLE_TABLE_NAME;
 import static org.apache.gravitino.storage.relational.mapper.RoleMetaMapper.USER_ROLE_RELATION_TABLE_NAME;
+import static org.apache.gravitino.storage.relational.mapper.UserMetaMapper.USER_TABLE_NAME;
 
+import java.util.Collection;
 import java.util.List;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
@@ -69,6 +71,33 @@ public class RoleMetaBaseSQLProvider {
         + ROLE_TABLE_NAME
         + " WHERE metalake_id = #{metalakeId} AND role_name = #{roleName}"
         + " AND deleted_at = 0";
+  }
+
+  /** Returns SQL that selects the given roles and whether each is granted directly to a user. */
+  public String listDirectRoleGrants(
+      @Param("metalakeName") String metalakeName,
+      @Param("userName") String userName,
+      @Param("roleNames") Collection<String> roleNames) {
+    return "<script>"
+        + "SELECT ro.role_name as roleName, us.user_id as userId, re.role_id as grantedRoleId"
+        + " FROM "
+        + MetalakeMetaMapper.TABLE_NAME
+        + " mm JOIN "
+        + ROLE_TABLE_NAME
+        + " ro ON ro.metalake_id = mm.metalake_id AND ro.deleted_at = 0"
+        + " LEFT JOIN "
+        + USER_TABLE_NAME
+        + " us ON us.metalake_id = mm.metalake_id AND us.user_name = #{userName}"
+        + " AND us.deleted_at = 0"
+        + " LEFT JOIN "
+        + USER_ROLE_RELATION_TABLE_NAME
+        + " re ON re.user_id = us.user_id AND re.role_id = ro.role_id AND re.deleted_at = 0"
+        + " WHERE mm.metalake_name = #{metalakeName} AND mm.deleted_at = 0"
+        + " AND ro.role_name IN"
+        + " <foreach collection='roleNames' item='roleName' open='(' separator=',' close=')'>"
+        + "#{roleName}"
+        + "</foreach>"
+        + "</script>";
   }
 
   public String listRolesByUserId(@Param("userId") Long userId) {

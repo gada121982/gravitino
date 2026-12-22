@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.EntityStore;
@@ -37,6 +38,7 @@ import org.apache.gravitino.exceptions.RoleAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.storage.IdGenerator;
+import org.apache.gravitino.storage.relational.service.RoleMetaService;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.slf4j.Logger;
@@ -108,14 +110,8 @@ class RoleManager {
     }
   }
 
-  boolean roleExists(String metalake, String role) {
-    try {
-      return store.exists(AuthorizationUtils.ofRole(metalake, role), Entity.EntityType.ROLE);
-    } catch (IOException ioe) {
-      LOG.error(
-          "Checking role {} in the metalake {} failed due to storage issues", role, metalake, ioe);
-      throw new RuntimeException(ioe);
-    }
+  Map<String, Boolean> checkDirectRoleMemberships(String metalake, String user, Set<String> roles) {
+    return RoleMetaService.getInstance().checkDirectRoleMemberships(metalake, user, roles);
   }
 
   boolean deleteRole(String metalake, String role) {

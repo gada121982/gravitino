@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +61,7 @@ import org.apache.gravitino.storage.relational.mapper.UserRoleRelMapper;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.RolePO;
 import org.apache.gravitino.storage.relational.po.SecurableObjectPO;
+import org.apache.gravitino.storage.relational.po.auth.DirectRoleGrant;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
@@ -413,6 +415,36 @@ public class RoleMetaService {
     } catch (NoSuchEntityException e) {
       return false;
     }
+  }
+
+  /**
+   * Checks with one query which of the given roles exist and which of them are granted directly to
+   * a user. A role that the user holds only through a group counts as not granted.
+   *
+   * @param metalake the metalake name
+   * @param user the user name
+   * @param roles the role names
+   * @return for each role, whether it is granted directly to the user; a role is left out if the
+   *     role, the user or the metalake does not exist
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "checkDirectRoleMemberships")
+  public Map<String, Boolean> checkDirectRoleMemberships(
+      String metalake, String user, Set<String> roles) {
+    if (roles.isEmpty()) {
+      return Collections.emptyMap();
+    }
+    List<DirectRoleGrant> grants =
+        SessionUtils.getWithoutCommit(
+            RoleMetaMapper.class, mapper -> mapper.listDirectRoleGrants(metalake, user, roles));
+    Map<String, Boolean> memberships = new HashMap<>();
+    for (DirectRoleGrant grant : grants) {
+      if (grant.getUserId() != null) {
+        memberships.put(grant.getRoleName(), grant.getGrantedRoleId() != null);
+      }
+    }
+    return Collections.unmodifiableMap(memberships);
   }
 
   @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "deleteRole")

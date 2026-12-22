@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
@@ -38,17 +39,12 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserGroup;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AccessControlDispatcher;
-import org.apache.gravitino.authorization.User;
 import org.apache.gravitino.exceptions.NoSuchGroupException;
-import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.gravitino.meta.PolicyEntity;
-import org.apache.gravitino.policy.ColumnMaskContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyDispatcher;
-import org.apache.gravitino.policy.RowFilterContent;
-import org.apache.gravitino.policy.sql.RestrictedSqlExpressionParserFacade;
 import org.apache.gravitino.policy.sql.SqlDefinition;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -71,7 +67,7 @@ public final class ExperimentalIcebergReadRestrictionLoader
   private static final String OWN_PACKAGE =
       ExperimentalIcebergReadRestrictionLoader.class.getPackage().getName() + ".";
   private static final String UNKNOWN_ROLE =
-      "Role {} named by a read-restriction policy does not exist in metalake {}";
+      "Role {} named by a read-restriction policy, or user {}, does not exist in metalake {}";
 
   /** Creates the service-loaded read-restriction loader. */
   public ExperimentalIcebergReadRestrictionLoader() {}
@@ -164,9 +160,13 @@ public final class ExperimentalIcebergReadRestrictionLoader
       Map<Integer, PolicyEntity[]> columnPolicies,
       Schema schema,
       IcebergReadRestrictionConverter.BindingContext bindingContext) {
-    List<SqlDefinition> rowFilters = resolveRowFilters(tablePolicies, schema, bindingContext);
+    PolicyDefinitions definitions = new PolicyDefinitions();
+    bindingContext.announceRoles(
+        () -> definitions.roleNames(tablePolicies, columnPolicies.values()));
+    List<SqlDefinition> rowFilters =
+        resolveRowFilters(tablePolicies, schema, bindingContext, definitions);
     Map<Integer, SqlDefinition> columnMasks =
-        resolveColumnMasks(columnPolicies, schema, bindingContext);
+        resolveColumnMasks(columnPolicies, schema, bindingContext, definitions);
     return IcebergReadRestrictionConverter.convert(rowFilters, columnMasks, schema, bindingContext);
   }
 
@@ -207,7 +207,8 @@ public final class ExperimentalIcebergReadRestrictionLoader
   private static List<SqlDefinition> resolveRowFilters(
       PolicyEntity[] policies,
       Schema schema,
-      IcebergReadRestrictionConverter.BindingContext bindingContext) {
+      IcebergReadRestrictionConverter.BindingContext bindingContext,
+      PolicyDefinitions definitions) {
     Map<String, SqlDefinition> distinct = new LinkedHashMap<>();
     for (PolicyEntity policy : policies) {
       if (policy.policyType() != Policy.BuiltInType.ROW_FILTER) {
@@ -216,9 +217,7 @@ public final class ExperimentalIcebergReadRestrictionLoader
       String target = "Row-filter policy '" + policy.name() + "'";
       SqlDefinition program;
       try {
-        program =
-            RestrictedSqlExpressionParserFacade.parseRowFilter(
-                ((RowFilterContent) policy.content()).expression());
+        program = definitions.get(policy);
       } catch (IllegalArgumentException exception) {
         throw invalidExpression(target, exception);
       }
@@ -241,7 +240,8 @@ public final class ExperimentalIcebergReadRestrictionLoader
   private static Map<Integer, SqlDefinition> resolveColumnMasks(
       Map<Integer, PolicyEntity[]> policiesByField,
       Schema schema,
-      IcebergReadRestrictionConverter.BindingContext bindingContext) {
+      IcebergReadRestrictionConverter.BindingContext bindingContext,
+      PolicyDefinitions definitions) {
     Map<Integer, SqlDefinition> resolvedMasks = new HashMap<>();
     List<Integer> fieldIds = new ArrayList<>(policiesByField.keySet());
     Collections.sort(fieldIds);
@@ -255,9 +255,7 @@ public final class ExperimentalIcebergReadRestrictionLoader
         String target = "Column-mask policy '" + policy.name() + "' on " + column(schema, fieldId);
         SqlDefinition program;
         try {
-          program =
-              RestrictedSqlExpressionParserFacade.parseColumnMask(
-                  ((ColumnMaskContent) policy.content()).expression());
+          program = definitions.get(policy);
         } catch (IllegalArgumentException exception) {
           throw invalidExpression(target, exception);
         }
@@ -365,8 +363,7 @@ public final class ExperimentalIcebergReadRestrictionLoader
     private final Optional<Set<String>> groups;
     private final Map<String, Optional<Boolean>> memberships = new HashMap<>();
     private final Map<String, Optional<Boolean>> roleMemberships = new HashMap<>();
-    // Roles granted directly to the user; null until the first role lookup of this request.
-    private Optional<Set<String>> grantedRoles;
+    private Supplier<Set<String>> announcedRoles = Collections::emptySet;
 
     IdentityBindingContext(
         String userName, String metalake, AccessControlDispatcher accessControlDispatcher) {
@@ -408,55 +405,51 @@ public final class ExperimentalIcebergReadRestrictionLoader
     }
 
     @Override
-    public Optional<Boolean> roleMembership(String role) {
-      return roleMemberships.computeIfAbsent(role, this::resolveRoleMembership);
+    public void announceRoles(Supplier<Set<String>> roles) {
+      this.announcedRoles = roles;
     }
 
-    private Optional<Boolean> resolveRoleMembership(String role) {
+    @Override
+    public Optional<Boolean> roleMembership(String role) {
+      Optional<Boolean> membership = roleMemberships.get(role);
+      if (membership == null) {
+        // Every role that a policy of this load names is resolved here in one store read, because a
+        // read per role made up most of the load time of a table with role policies.
+        Set<String> roles = new HashSet<>(announcedRoles.get());
+        roles.removeAll(roleMemberships.keySet());
+        roles.add(role);
+        Map<String, Boolean> resolved = resolveRoleMemberships(role, roles);
+        roles.forEach(name -> roleMemberships.put(name, Optional.ofNullable(resolved.get(name))));
+        membership = roleMemberships.get(role);
+      }
+      return membership;
+    }
+
+    /** Returns the membership of each role that could be resolved. */
+    private Map<String, Boolean> resolveRoleMemberships(String askedRole, Set<String> roles) {
       if (accessControlDispatcher == null) {
-        return Optional.empty();
+        return Collections.emptyMap();
       }
       try {
-        // An unknown role is unresolved, not FALSE: a policy naming a dropped or misspelled role
-        // must fail the load instead of silently selecting the non-member branch.
-        // The caller is not told which role: its name is a literal of the policy expression. It
-        // is logged here so whoever owns the policy can find it.
-        // Only existence matters here: getRole would also load every privilege of the role.
-        if (!accessControlDispatcher.roleExists(metalake, role)) {
-          LOG.warn(UNKNOWN_ROLE, role, metalake);
-          return Optional.empty();
+        // A role that is left out of the answer is unresolved, not FALSE: a policy naming a dropped
+        // or misspelled role must fail the load instead of silently selecting the non-member
+        // branch.
+        Map<String, Boolean> memberships =
+            accessControlDispatcher.checkDirectRoleMemberships(metalake, userName, roles);
+        if (!memberships.containsKey(askedRole)) {
+          // The caller is not told which role: its name is a literal of the policy expression. It
+          // is logged here so whoever owns the policy can find it. The other roles are not asked
+          // for yet, and may never be.
+          LOG.warn(UNKNOWN_ROLE, askedRole, userName, metalake);
         }
-        return grantedRoles().map(granted -> granted.contains(role));
+        return memberships;
       } catch (RuntimeException exception) {
         LOG.warn(
-            "Failed to resolve role {} in metalake {} for Iceberg read restrictions",
-            role,
+            "Failed to resolve roles {} in metalake {} for Iceberg read restrictions",
+            roles,
             metalake,
             exception);
-        return Optional.empty();
-      }
-    }
-
-    private Optional<Set<String>> grantedRoles() {
-      if (grantedRoles == null) {
-        grantedRoles = loadGrantedRoles();
-      }
-      return grantedRoles;
-    }
-
-    private Optional<Set<String>> loadGrantedRoles() {
-      try {
-        User user = accessControlDispatcher.getUser(metalake, userName);
-        if (user == null) {
-          return Optional.empty();
-        }
-        List<String> roles = user.roles();
-        return Optional.of(
-            roles == null
-                ? Collections.emptySet()
-                : Collections.unmodifiableSet(new HashSet<>(roles)));
-      } catch (NoSuchUserException exception) {
-        return Optional.empty();
+        return Collections.emptyMap();
       }
     }
 

@@ -368,11 +368,12 @@ public class AccessControlManager implements AccessControlDispatcher {
   }
 
   @Override
-  public boolean roleExists(String metalake, String role) {
+  public Map<String, Boolean> checkDirectRoleMemberships(
+      String metalake, String user, Set<String> roles) {
     return TreeLockUtils.doWithTreeLock(
-        AuthorizationUtils.ofRole(metalake, role),
+        NameIdentifier.of(AuthorizationUtils.ofRoleNamespace(metalake).levels()),
         LockType.READ,
-        () -> roleManager.roleExists(metalake, role));
+        () -> roleManager.checkDirectRoleMemberships(metalake, user, roles));
   }
 
   @Override

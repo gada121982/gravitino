@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -34,10 +35,12 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -45,6 +48,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.NameIdentifier;
@@ -611,6 +615,92 @@ class TestRoleMetaService extends TestJDBCBackend {
         user.type(),
         true);
     assertEquals(1, countActiveOwnerRel(user.id()));
+  }
+
+  @TestTemplate
+  void testCheckDirectRoleMemberships() throws IOException {
+    String otherMetalake = "other_metalake_for_role_test";
+    createAndInsertMakeLake(METALAKE_NAME);
+    createAndInsertCatalog(METALAKE_NAME, "catalog");
+    createAndInsertMakeLake(otherMetalake);
+    createAndInsertCatalog(otherMetalake, "catalog");
+
+    RoleEntity held = insertRole(METALAKE_NAME, "held");
+    RoleEntity notHeld = insertRole(METALAKE_NAME, "not_held");
+    RoleEntity heldByGroup = insertRole(METALAKE_NAME, "held_by_group");
+    RoleEntity deleted = insertRole(METALAKE_NAME, "deleted");
+    // The same names in another metalake, with the grants the other way round.
+    insertRole(otherMetalake, "held");
+    RoleEntity otherNotHeld = insertRole(otherMetalake, "not_held");
+    insertUser(METALAKE_NAME, "alice", held, deleted);
+    insertUser(METALAKE_NAME, "bob");
+    insertUser(otherMetalake, "alice", otherNotHeld);
+    backend.insert(
+        createGroupEntity(
+            RandomIdGenerator.INSTANCE.nextId(),
+            AuthorizationUtils.ofGroupNamespace(METALAKE_NAME),
+            "group",
+            AUDIT_INFO,
+            Lists.newArrayList(heldByGroup.name()),
+            Lists.newArrayList(heldByGroup.id())),
+        false);
+    RoleMetaService service = RoleMetaService.getInstance();
+    service.deleteRole(deleted.nameIdentifier());
+
+    Set<String> roles =
+        ImmutableSet.of("held", notHeld.name(), heldByGroup.name(), "deleted", "never_existed");
+    assertEquals(
+        ImmutableMap.of("held", true, "not_held", false, "held_by_group", false),
+        service.checkDirectRoleMemberships(METALAKE_NAME, "alice", roles));
+    assertEquals(
+        ImmutableMap.of("held", false, "not_held", false, "held_by_group", false),
+        service.checkDirectRoleMemberships(METALAKE_NAME, "bob", roles));
+    assertEquals(
+        ImmutableMap.of("held", false, "not_held", true),
+        service.checkDirectRoleMemberships(otherMetalake, "alice", roles));
+
+    // Nothing is known about the roles of a user or a metalake that does not exist.
+    assertEquals(
+        Collections.emptyMap(),
+        service.checkDirectRoleMemberships(METALAKE_NAME, "no_such_user", roles));
+    assertEquals(
+        Collections.emptyMap(), service.checkDirectRoleMemberships("no_such", "alice", roles));
+    assertEquals(
+        Collections.emptyMap(),
+        service.checkDirectRoleMemberships(METALAKE_NAME, "alice", Collections.emptySet()));
+
+    // A user that was deleted holds no role any more, also not under the same name.
+    UserMetaService.getInstance().deleteUser(AuthorizationUtils.ofUser(METALAKE_NAME, "alice"));
+    assertEquals(
+        Collections.emptyMap(), service.checkDirectRoleMemberships(METALAKE_NAME, "alice", roles));
+    insertUser(METALAKE_NAME, "alice", notHeld);
+    assertEquals(
+        ImmutableMap.of("held", false, "not_held", true, "held_by_group", false),
+        service.checkDirectRoleMemberships(METALAKE_NAME, "alice", roles));
+  }
+
+  private RoleEntity insertRole(String metalake, String name) throws IOException {
+    RoleEntity role =
+        createRoleEntity(
+            RandomIdGenerator.INSTANCE.nextId(),
+            AuthorizationUtils.ofRoleNamespace(metalake),
+            name,
+            AUDIT_INFO,
+            "catalog");
+    backend.insert(role, false);
+    return role;
+  }
+
+  private void insertUser(String metalake, String name, RoleEntity... roles) throws IOException {
+    backend.insert(
+        createUserEntity(
+            RandomIdGenerator.INSTANCE.nextId(),
+            AuthorizationUtils.ofUserNamespace(metalake),
+            name,
+            AUDIT_INFO,
+            Arrays.stream(roles).map(RoleEntity::name).collect(Collectors.toList()),
+            Arrays.stream(roles).map(RoleEntity::id).collect(Collectors.toList())),
+        false);
   }
 
   @TestTemplate

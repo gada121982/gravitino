@@ -258,8 +258,9 @@ public class AccessControlHookDispatcher implements AccessControlDispatcher {
   }
 
   @Override
-  public boolean roleExists(String metalake, String role) {
-    return dispatcher.roleExists(metalake, role);
+  public Map<String, Boolean> checkDirectRoleMemberships(
+      String metalake, String user, Set<String> roles) {
+    return dispatcher.checkDirectRoleMemberships(metalake, user, roles);
   }
 
   @Override

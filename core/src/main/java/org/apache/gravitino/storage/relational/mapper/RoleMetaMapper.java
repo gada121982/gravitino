@@ -19,9 +19,11 @@
 
 package org.apache.gravitino.storage.relational.mapper;
 
+import java.util.Collection;
 import java.util.List;
 import javax.annotation.Nullable;
 import org.apache.gravitino.storage.relational.po.RolePO;
+import org.apache.gravitino.storage.relational.po.auth.DirectRoleGrant;
 import org.apache.gravitino.storage.relational.po.auth.RoleUpdatedAt;
 import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.InsertProvider;
@@ -72,6 +74,21 @@ public interface RoleMetaMapper {
       method = "selectRoleIdByMetalakeIdAndName")
   Long selectRoleIdByMetalakeIdAndName(
       @Param("metalakeId") Long metalakeId, @Param("roleName") String name);
+
+  /**
+   * Returns one row for each of the given roles that exists in the metalake, with the user and
+   * whether the role is granted directly to that user.
+   *
+   * @param metalakeName the metalake name
+   * @param userName the user name
+   * @param roleNames the role names, at least one
+   * @return the existing roles; empty if the metalake does not exist
+   */
+  @SelectProvider(type = RoleMetaSQLProviderFactory.class, method = "listDirectRoleGrants")
+  List<DirectRoleGrant> listDirectRoleGrants(
+      @Param("metalakeName") String metalakeName,
+      @Param("userName") String userName,
+      @Param("roleNames") Collection<String> roleNames);
 
   @SelectProvider(type = RoleMetaSQLProviderFactory.class, method = "listRolesByUserId")
   List<RolePO> listRolesByUserId(@Param("userId") Long userId);

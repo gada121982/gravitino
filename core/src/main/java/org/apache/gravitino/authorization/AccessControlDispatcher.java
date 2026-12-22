@@ -359,14 +359,18 @@ public interface AccessControlDispatcher {
   Role getRole(String metalake, String role) throws NoSuchRoleException, NoSuchMetalakeException;
 
   /**
-   * Checks whether a Role exists without loading its securable objects.
+   * Checks which of the given Roles exist and which of them are granted directly to a User, without
+   * loading the User or the securable objects of the Roles. A Role that the User holds only through
+   * a Group counts as not granted.
    *
-   * @param metalake The Metalake of the Role.
-   * @param role The name of the Role.
-   * @return True if the Role exists, false if the Role or the Metalake does not exist.
-   * @throws RuntimeException If checking the Role encounters storage issues.
+   * @param metalake The Metalake of the User and the Roles.
+   * @param user The name of the User.
+   * @param roles The names of the Roles.
+   * @return For each Role, whether it is granted directly to the User. A Role is left out if the
+   *     Role, the User or the Metalake does not exist.
+   * @throws RuntimeException If checking the Roles encounters storage issues.
    */
-  boolean roleExists(String metalake, String role);
+  Map<String, Boolean> checkDirectRoleMemberships(String metalake, String user, Set<String> roles);
 
   /**
    * Deletes a Role.

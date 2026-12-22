@@ -24,6 +24,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
 import org.apache.gravitino.policy.sql.SqlDefinition;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.expressions.Expression;
@@ -65,6 +67,15 @@ public final class IcebergReadRestrictionConverter {
     default Optional<Boolean> roleMembership(String role) {
       return Optional.empty();
     }
+
+    /**
+     * Announces the roles that the policies of this request can ask for, so that an implementation
+     * can resolve all of them with the first {@link #roleMembership} call. A role that is announced
+     * but never asked for must not fail the request. The default ignores the announcement.
+     *
+     * @param roles supplies the exact role names; it is only worth calling when a role is asked for
+     */
+    default void announceRoles(Supplier<Set<String>> roles) {}
   }
 
   /**

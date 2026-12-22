@@ -19,6 +19,7 @@
 package org.apache.gravitino.storage.relational.mapper;
 
 import com.google.common.collect.ImmutableMap;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
@@ -74,6 +75,14 @@ public class RoleMetaSQLProviderFactory {
   public static String selectRoleIdByMetalakeIdAndName(
       @Param("metalakeId") Long metalakeId, @Param("roleName") String name) {
     return getProvider().selectRoleIdByMetalakeIdAndName(metalakeId, name);
+  }
+
+  /** Returns SQL that selects the given roles and whether each is granted directly to a user. */
+  public static String listDirectRoleGrants(
+      @Param("metalakeName") String metalakeName,
+      @Param("userName") String userName,
+      @Param("roleNames") Collection<String> roleNames) {
+    return getProvider().listDirectRoleGrants(metalakeName, userName, roleNames);
   }
 
   public static String listRolesByUserId(@Param("userId") Long userId) {
