@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.trino.connector;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -72,10 +73,38 @@ public class TestGravitinoConnectorFactoryInit {
     assertTrue(factory.isCatalogConnectorManagerStartTriggered());
   }
 
-  @SuppressWarnings("deprecation")
+  @Test
+  public void testIcebergRestTableLookupNeedsRestSessionsOfOneQuery() {
+    Map<String, String> config =
+        ImmutableMap.<String, String>builder()
+            .putAll(config(catalogStoreDir.toString()))
+            .put("gravitino.iceberg.rest-table-lookup-enabled", "true")
+            .build();
+
+    // Skipping the validation of the version does not skip this check
+    TrinoException exception =
+        assertThrows(
+            TrinoException.class,
+            () ->
+                new GravitinoConnectorFactory(mock(GravitinoAdminClient.class))
+                    .create("gravitino", config, mockContext("481")));
+    assertEquals(
+        GravitinoErrorCode.GRAVITINO_UNSUPPORTED_TRINO_VERSION.toErrorCode(),
+        exception.getErrorCode());
+
+    assertNotNull(
+        new GravitinoConnectorFactory(mock(GravitinoAdminClient.class))
+            .create("gravitino", config, mockContext("482")));
+  }
+
   private static ConnectorContext mockContext() {
+    return mockContext("435");
+  }
+
+  @SuppressWarnings("deprecation")
+  private static ConnectorContext mockContext(String spiVersion) {
     ConnectorContext context = mock(ConnectorContext.class);
-    when(context.getSpiVersion()).thenReturn("435");
+    when(context.getSpiVersion()).thenReturn(spiVersion);
     Node node = mock(Node.class);
     when(node.isCoordinator()).thenReturn(true);
     when(node.getHostAndPort()).thenReturn(HostAddress.fromParts("127.0.0.1", 8080));

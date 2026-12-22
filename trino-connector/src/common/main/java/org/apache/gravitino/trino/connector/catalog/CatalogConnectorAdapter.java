@@ -89,6 +89,19 @@ public interface CatalogConnectorAdapter {
   }
 
   /**
+   * Returns the metadata adapter of a catalog, which may depend on how its internal connector is
+   * configured.
+   *
+   * @param catalog the Gravitino catalog
+   * @param internalConnectorConfig the effective configuration of the internal connector
+   * @return the metadata adapter
+   */
+  default CatalogConnectorMetadataAdapter getMetadataAdapter(
+      GravitinoCatalog catalog, Map<String, String> internalConnectorConfig) {
+    return getMetadataAdapter(catalog);
+  }
+
+  /**
    * @return ColumnProperties list that used to validate column properties.
    */
   default List<PropertyMetadata<?>> getColumnProperties() {

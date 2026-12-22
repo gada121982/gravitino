@@ -33,6 +33,7 @@ import io.trino.spi.connector.Assignment;
 import io.trino.spi.connector.BeginTableExecuteResult;
 import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.ColumnMetadata;
+import io.trino.spi.connector.ColumnSchema;
 import io.trino.spi.connector.ConnectorInsertTableHandle;
 import io.trino.spi.connector.ConnectorMetadata;
 import io.trino.spi.connector.ConnectorOutputTableHandle;
@@ -42,6 +43,7 @@ import io.trino.spi.connector.ConnectorTableExecuteHandle;
 import io.trino.spi.connector.ConnectorTableHandle;
 import io.trino.spi.connector.ConnectorTableLayout;
 import io.trino.spi.connector.ConnectorTableMetadata;
+import io.trino.spi.connector.ConnectorTableSchema;
 import io.trino.spi.connector.ConnectorTableVersion;
 import io.trino.spi.connector.ConnectorViewDefinition;
 import io.trino.spi.connector.Constraint;
@@ -71,6 +73,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -160,6 +163,15 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       SchemaTableName tableName,
       Optional<ConnectorTableVersion> startVersion,
       Optional<ConnectorTableVersion> endVersion) {
+    // An old version is looked up in the Gravitino server too, whose table has the current columns:
+    // one that was dropped since, with its tags and policies, stays out of reach.
+    if (startVersion.isEmpty() && endVersion.isEmpty()) {
+      Optional<ConnectorTableHandle> found = findInternalTable(session, tableName);
+      if (found.isPresent()) {
+        return GravitinoTableHandle.foundInternally(tableName, found.get());
+      }
+    }
+
     boolean tableExists =
         catalogConnectorMetadata.tableExists(tableName.getSchemaName(), tableName.getTableName());
     if (!tableExists) {
@@ -198,6 +210,22 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
     return metadataAdapter.getTableMetadata(table);
     // TODO Add support for retrieving hidden columns from the table; they are used for query
     // optimization.
+  }
+
+  @Override
+  public ConnectorTableSchema getTableSchema(
+      ConnectorSession session, ConnectorTableHandle tableHandle) {
+    if (!((GravitinoTableHandle) tableHandle).isFoundInternally()) {
+      return getTableMetadata(session, tableHandle).getTableSchema();
+    }
+    ConnectorTableSchema tableSchema =
+        internalMetadata.getTableSchema(session, GravitinoHandle.unWrap(tableHandle));
+    // Hidden columns are not exposed, as by getTableMetadata. Some, such as the partition of a row,
+    // would give away the values of a masked column.
+    List<ColumnSchema> columns =
+        tableSchema.getColumns().stream().filter(column -> !column.isHidden()).toList();
+    return new ConnectorTableSchema(
+        tableSchema.getTable(), columns, tableSchema.getCheckConstraints());
   }
 
   @Override
@@ -876,16 +904,26 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
   }
 
   @Override
+  public Map<SchemaTableName, ConnectorViewDefinition> getViews(
+      ConnectorSession session, Optional<String> schemaName) {
+    // The names are those of views: they are not looked up as tables first.
+    Map<SchemaTableName, ConnectorViewDefinition> views = new LinkedHashMap<>();
+    for (SchemaTableName viewName : listViews(session, schemaName)) {
+      loadView(viewName).ifPresent(view -> views.put(viewName, view));
+    }
+    return views;
+  }
+
+  @Override
   public Optional<ConnectorViewDefinition> getView(
       ConnectorSession session, SchemaTableName viewName) {
-    return catalogConnectorMetadata
-        .getViewIfPresent(viewName.getSchemaName(), viewName.getTableName())
-        .map(
-            view ->
-                metadataAdapter.getViewDefinition(
-                    view,
-                    catalogConnectorMetadata.getCatalogName(),
-                    catalogConnectorMetadata.isSingleMetalakeMode()));
+    // Trino asks for a view before every table it reads, and a schema cannot hold a table and a
+    // view of the same name. The table is loaded once: the internal connector keeps it for the
+    // transaction.
+    if (findInternalTable(session, viewName).isPresent()) {
+      return Optional.empty();
+    }
+    return loadView(viewName);
   }
 
   @Override
@@ -912,9 +950,10 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
 
   @Override
   public boolean isView(ConnectorSession session, SchemaTableName viewName) {
-    return catalogConnectorMetadata
-        .getViewIfPresent(viewName.getSchemaName(), viewName.getTableName())
-        .isPresent();
+    return findInternalTable(session, viewName).isEmpty()
+        && catalogConnectorMetadata
+            .getViewIfPresent(viewName.getSchemaName(), viewName.getTableName())
+            .isPresent();
   }
 
   /**
@@ -974,6 +1013,39 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
     }
     dropped.forEach(tableName -> dropFailedTable(tableName, true));
     kept.forEach(tableName -> dropFailedTable(tableName, false));
+  }
+
+  /**
+   * Looks up a table at its current version with the internal connector alone, when the catalog
+   * allows it.
+   *
+   * @return the internal handle of the table, or empty when the Gravitino server has to be asked:
+   *     the catalog does not allow it, there is no such table, or the lookup failed
+   */
+  private Optional<ConnectorTableHandle> findInternalTable(
+      ConnectorSession session, SchemaTableName tableName) {
+    if (!metadataAdapter.looksUpTablesInternally(session)) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.ofNullable(
+          internalMetadata.getTableHandle(session, tableName, Optional.empty(), Optional.empty()));
+    } catch (RuntimeException e) {
+      // The Gravitino server is asked next, and tells the user why the table cannot be read.
+      LOG.debug(e, "The internal connector could not look up table %s", tableName);
+      return Optional.empty();
+    }
+  }
+
+  private Optional<ConnectorViewDefinition> loadView(SchemaTableName viewName) {
+    return catalogConnectorMetadata
+        .getViewIfPresent(viewName.getSchemaName(), viewName.getTableName())
+        .map(
+            view ->
+                metadataAdapter.getViewDefinition(
+                    view,
+                    catalogConnectorMetadata.getCatalogName(),
+                    catalogConnectorMetadata.isSingleMetalakeMode()));
   }
 
   private void recordCreatedTable(SchemaTableName tableName, boolean canDrop) {

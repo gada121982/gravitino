@@ -361,6 +361,19 @@ public class GravitinoConfig {
           "false",
           false);
 
+  private static final ConfigEntry GRAVITINO_ICEBERG_REST_TABLE_LOOKUP_ENABLED =
+      new ConfigEntry(
+          "gravitino.iceberg.rest-table-lookup-enabled",
+          "Whether a query looks up the tables of a catalog routed through the Iceberg REST server "
+              + "with that server alone, which checks the privileges of the user as the Gravitino "
+              + "server does. The Gravitino server is asked only when that finds no table or "
+              + "fails. Takes effect only when both servers are sent the token of the user: "
+              + "gravitino.client.authType=oauth2, gravitino.client.session.forwardUser=true, "
+              + "gravitino.iceberg.rest-catalog.security=OAUTH2 and "
+              + "gravitino.iceberg.rest-catalog.session=USER. Requires Trino 482 or later.",
+          "false",
+          false);
+
   private static final ConfigEntry GRAVITINO_ICEBERG_CATALOG_DEFAULTS_PREFIX =
       new ConfigEntry(
           "gravitino.iceberg.catalog-defaults.",
@@ -973,6 +986,20 @@ public class GravitinoConfig {
         config.getOrDefault(
             GRAVITINO_ICEBERG_REST_TABLE_STORAGE_ENABLED.key,
             GRAVITINO_ICEBERG_REST_TABLE_STORAGE_ENABLED.defaultValue));
+  }
+
+  /**
+   * Returns whether queries look up the tables of routed catalogs with the Iceberg REST server
+   * before they ask the Gravitino server.
+   *
+   * @return {@code true} when a table the Iceberg REST server returns is not looked up again
+   */
+  public boolean isIcebergRestTableLookupEnabled() {
+    return parseBooleanConfig(
+        GRAVITINO_ICEBERG_REST_TABLE_LOOKUP_ENABLED.key,
+        config.getOrDefault(
+            GRAVITINO_ICEBERG_REST_TABLE_LOOKUP_ENABLED.key,
+            GRAVITINO_ICEBERG_REST_TABLE_LOOKUP_ENABLED.defaultValue));
   }
 
   /**

@@ -190,7 +190,7 @@ public class CatalogConnectorContext {
    * @return the metadata adapter
    */
   public CatalogConnectorMetadataAdapter getMetadataAdapter() {
-    return adapter.getMetadataAdapter(catalog);
+    return adapter.getMetadataAdapter(catalog, internalConnectorConfig);
   }
 
   /** Builder class for creating CatalogConnectorContext instances. */

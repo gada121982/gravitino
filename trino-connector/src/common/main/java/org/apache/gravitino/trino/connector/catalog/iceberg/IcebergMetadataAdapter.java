@@ -28,6 +28,7 @@ import static org.apache.gravitino.trino.connector.catalog.iceberg.IcebergTableP
 
 import com.google.common.collect.ImmutableSet;
 import io.trino.spi.connector.ColumnMetadata;
+import io.trino.spi.connector.ConnectorSession;
 import io.trino.spi.connector.ConnectorTableMetadata;
 import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.session.PropertyMetadata;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.gravitino.catalog.property.PropertyConverter;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
@@ -49,9 +51,13 @@ import org.apache.gravitino.trino.connector.util.ColumnComments;
 /** Transforming Apache Gravitino Iceberg metadata to Trino. */
 public class IcebergMetadataAdapter extends CatalogConnectorMetadataAdapter {
 
+  /** The extra credential Trino's Iceberg REST catalog authenticates a user with. */
+  static final String USER_TOKEN_CREDENTIAL = "token";
+
   // Move all this logic to CatalogConnectorMetadataAdapter
   private final PropertyConverter tableConverter;
   private final PropertyConverter schemaConverter;
+  private final boolean looksUpTablesInternally;
 
   private static final Set<String> ICEBERG_PROPERTIES_TO_REMOVE =
       ImmutableSet.of(
@@ -69,9 +75,35 @@ public class IcebergMetadataAdapter extends CatalogConnectorMetadataAdapter {
       List<PropertyMetadata<?>> schemaProperties,
       List<PropertyMetadata<?>> tableProperties,
       List<PropertyMetadata<?>> columnProperties) {
+    this(schemaProperties, tableProperties, columnProperties, false);
+  }
+
+  /**
+   * Constructs a new IcebergMetadataAdapter.
+   *
+   * @param schemaProperties the list of schema property metadata
+   * @param tableProperties the list of table property metadata
+   * @param columnProperties the list of column property metadata
+   * @param looksUpTablesInternally whether the internal connector is asked for a table before the
+   *     Gravitino server in a session that carries the token of its user
+   */
+  public IcebergMetadataAdapter(
+      List<PropertyMetadata<?>> schemaProperties,
+      List<PropertyMetadata<?>> tableProperties,
+      List<PropertyMetadata<?>> columnProperties,
+      boolean looksUpTablesInternally) {
     super(schemaProperties, tableProperties, columnProperties, new IcebergDataTypeTransformer());
     this.tableConverter = new IcebergTablePropertyConverter();
     this.schemaConverter = new IcebergSchemaPropertyConverter();
+    this.looksUpTablesInternally = looksUpTablesInternally;
+  }
+
+  @Override
+  public boolean looksUpTablesInternally(ConnectorSession session) {
+    // Without a token each server falls back to an account of its own
+    return looksUpTablesInternally
+        && StringUtils.isNotBlank(
+            session.getIdentity().getExtraCredentials().get(USER_TOKEN_CREDENTIAL));
   }
 
   @Override

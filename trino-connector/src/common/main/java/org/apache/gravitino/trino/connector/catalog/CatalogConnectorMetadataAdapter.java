@@ -22,6 +22,7 @@ import com.google.common.base.Preconditions;
 import io.airlift.log.Logger;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ColumnMetadata;
+import io.trino.spi.connector.ConnectorSession;
 import io.trino.spi.connector.ConnectorTableMetadata;
 import io.trino.spi.connector.ConnectorTableProperties;
 import io.trino.spi.connector.ConnectorViewDefinition;
@@ -166,6 +167,18 @@ public class CatalogConnectorMetadataAdapter {
    * @return true if the internal connector is not asked for the layout of a new table
    */
   public boolean skipsInternalNewTableLayout() {
+    return false;
+  }
+
+  /**
+   * Whether the internal connector is asked for a table before the Gravitino server. It may only be
+   * when the service the internal connector loads the table from checks the same privileges of the
+   * same user as the Gravitino server: a table it returns is then not looked up again.
+   *
+   * @param session the session of the query
+   * @return true if a table found by the internal connector needs no lookup in the Gravitino server
+   */
+  public boolean looksUpTablesInternally(ConnectorSession session) {
     return false;
   }
 

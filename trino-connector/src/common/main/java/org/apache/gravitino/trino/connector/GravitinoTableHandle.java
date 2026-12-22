@@ -35,6 +35,11 @@ public final class GravitinoTableHandle
   private final String schemaName;
   private final String tableName;
 
+  // Whether the table was looked up with the internal connector alone, at its current version. Only
+  // the coordinator that created the handle asks: it is not serialized, and a handle read from JSON
+  // has it unset.
+  private final boolean foundInternally;
+
   private HandleWrapper<ConnectorTableHandle> handleWrapper =
       new HandleWrapper<>(ConnectorTableHandle.class);
 
@@ -58,6 +63,7 @@ public final class GravitinoTableHandle
 
     this.schemaName = schemaName;
     this.tableName = tableName;
+    this.foundInternally = false;
     this.handleWrapper = handleWrapper.fromJson(handleString);
   }
 
@@ -72,13 +78,32 @@ public final class GravitinoTableHandle
    */
   public GravitinoTableHandle(
       String schemaName, String tableName, ConnectorTableHandle internalTableHandle) {
+    this(schemaName, tableName, internalTableHandle, false);
+  }
+
+  private GravitinoTableHandle(
+      String schemaName,
+      String tableName,
+      ConnectorTableHandle internalTableHandle,
+      boolean foundInternally) {
     Preconditions.checkArgument(schemaName != null, "schemaName is not null");
     Preconditions.checkArgument(tableName != null, "tableName is not null");
     Preconditions.checkArgument(internalTableHandle != null, "internalTableHandle is not null");
 
     this.schemaName = schemaName;
     this.tableName = tableName;
+    this.foundInternally = foundInternally;
     this.handleWrapper = new HandleWrapper<>(internalTableHandle);
+  }
+
+  /**
+   * Creates the handle of a table that was looked up with the internal connector alone, at its
+   * current version.
+   */
+  static GravitinoTableHandle foundInternally(
+      SchemaTableName name, ConnectorTableHandle internalTableHandle) {
+    return new GravitinoTableHandle(
+        name.getSchemaName(), name.getTableName(), internalTableHandle, true);
   }
 
   /**
@@ -110,6 +135,11 @@ public final class GravitinoTableHandle
   @Override
   public ConnectorTableHandle getInternalHandle() {
     return handleWrapper.getHandle();
+  }
+
+  /** Whether the internal connector alone was asked for the table, at its current version. */
+  boolean isFoundInternally() {
+    return foundInternally;
   }
 
   /**

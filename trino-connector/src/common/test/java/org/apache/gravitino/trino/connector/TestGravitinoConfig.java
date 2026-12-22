@@ -631,6 +631,7 @@ public class TestGravitinoConfig {
     assertFalse(config.isIcebergRestRouteRestBackend());
     assertFalse(config.isIcebergRestWarehouseWithMetalake());
     assertFalse(config.isIcebergRestTableStorageEnabled());
+    assertFalse(config.isIcebergRestTableLookupEnabled());
     assertTrue(config.getIcebergCatalogDefaults().isEmpty());
   }
 
@@ -643,11 +644,13 @@ public class TestGravitinoConfig {
                 "gravitino.iceberg.rest-route-rest-backend", "true",
                 "gravitino.iceberg.rest-warehouse-with-metalake", "TRUE",
                 "gravitino.iceberg.rest-table-storage-enabled", "true",
+                "gravitino.iceberg.rest-table-lookup-enabled", "true",
                 "gravitino.iceberg.catalog-defaults.fs.cache.enabled", "true"));
 
     assertTrue(config.isIcebergRestRouteRestBackend());
     assertTrue(config.isIcebergRestWarehouseWithMetalake());
     assertTrue(config.isIcebergRestTableStorageEnabled());
+    assertTrue(config.isIcebergRestTableLookupEnabled());
     assertEquals(ImmutableMap.of("fs.cache.enabled", "true"), config.getIcebergCatalogDefaults());
 
     // Workers build the catalogs from this config, so they must make the same decisions.
@@ -656,6 +659,7 @@ public class TestGravitinoConfig {
     assertTrue(
         catalogConfig.contains("\"gravitino.iceberg.rest-warehouse-with-metalake\"='TRUE'"));
     assertTrue(catalogConfig.contains("\"gravitino.iceberg.rest-table-storage-enabled\"='true'"));
+    assertTrue(catalogConfig.contains("\"gravitino.iceberg.rest-table-lookup-enabled\"='true'"));
     assertTrue(
         catalogConfig.contains("\"gravitino.iceberg.catalog-defaults.fs.cache.enabled\"='true'"));
   }
@@ -668,11 +672,13 @@ public class TestGravitinoConfig {
                 "gravitino.metalake", "user_001",
                 "gravitino.iceberg.rest-route-rest-backend", "yes",
                 "gravitino.iceberg.rest-warehouse-with-metalake", "1",
-                "gravitino.iceberg.rest-table-storage-enabled", "on"));
+                "gravitino.iceberg.rest-table-storage-enabled", "on",
+                "gravitino.iceberg.rest-table-lookup-enabled", "on"));
 
     assertThrows(TrinoException.class, config::isIcebergRestRouteRestBackend);
     assertThrows(TrinoException.class, config::isIcebergRestWarehouseWithMetalake);
     assertThrows(TrinoException.class, config::isIcebergRestTableStorageEnabled);
+    assertThrows(TrinoException.class, config::isIcebergRestTableLookupEnabled);
   }
 
   @Test

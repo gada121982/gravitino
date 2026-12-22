@@ -34,6 +34,7 @@ import org.apache.gravitino.trino.connector.GravitinoErrorCode;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorAdapter;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorMetadataAdapter;
 import org.apache.gravitino.trino.connector.metadata.GravitinoCatalog;
+import org.apache.gravitino.trino.connector.security.GravitinoAuthProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -48,6 +49,10 @@ public class IcebergConnectorAdapter implements CatalogConnectorAdapter {
   private static final String CONNECTOR_ICEBERG = "iceberg";
   private static final String REST_CATALOG_BACKEND = "rest";
   private static final String ICEBERG_PROVIDER = "lakehouse-iceberg";
+  private static final String REST_SECURITY_PROPERTY = "iceberg.rest-catalog.security";
+  private static final String REST_SECURITY_OAUTH2 = "OAUTH2";
+  private static final String REST_SESSION_PROPERTY = "iceberg.rest-catalog.session";
+  private static final String REST_SESSION_USER = "USER";
 
   /**
    * Synthetic catalog property carrying the Iceberg REST server endpoint the coordinator discovered
@@ -228,6 +233,16 @@ public class IcebergConnectorAdapter implements CatalogConnectorAdapter {
   }
 
   @Override
+  public CatalogConnectorMetadataAdapter getMetadataAdapter(
+      GravitinoCatalog catalog, Map<String, String> internalConnectorConfig) {
+    return new IcebergMetadataAdapter(
+        getSchemaProperties(),
+        getTableProperties(),
+        emptyList(),
+        looksUpTablesInternally(catalog, internalConnectorConfig));
+  }
+
+  @Override
   public List<PropertyMetadata<?>> getTableProperties() {
     return propertyMetadata.getTablePropertyMetadata();
   }
@@ -249,5 +264,28 @@ public class IcebergConnectorAdapter implements CatalogConnectorAdapter {
     String catalogBackend = catalog.getProperty(IcebergConstants.CATALOG_BACKEND, null);
     return !REST_CATALOG_BACKEND.equalsIgnoreCase(catalogBackend)
         || config.isIcebergRestRouteRestBackend();
+  }
+
+  /**
+   * Whether the Iceberg REST server alone is asked for a table of the catalog. That skips the check
+   * of the Gravitino server, so both must check the same user: the one whose token a session
+   * carries, which each server is sent as is.
+   */
+  private boolean looksUpTablesInternally(
+      GravitinoCatalog catalog, Map<String, String> internalConnectorConfig) {
+    Map<String, String> clientConfig = config.getClientConfig();
+    return config.isIcebergRestTableLookupEnabled()
+        && isRoutedThroughIcebergRest(catalog, config)
+        && config.isForwardUser()
+        && GravitinoAuthProvider.AuthType.OAUTH2
+            .name()
+            .equalsIgnoreCase(clientConfig.get(GravitinoAuthProvider.AUTH_TYPE_KEY))
+        && IcebergMetadataAdapter.USER_TOKEN_CREDENTIAL.equals(
+            clientConfig.getOrDefault(
+                GravitinoAuthProvider.USER_TOKEN_CREDENTIAL_KEY,
+                GravitinoAuthProvider.DEFAULT_USER_TOKEN_CREDENTIAL_KEY))
+        && REST_SECURITY_OAUTH2.equalsIgnoreCase(
+            internalConnectorConfig.get(REST_SECURITY_PROPERTY))
+        && REST_SESSION_USER.equalsIgnoreCase(internalConnectorConfig.get(REST_SESSION_PROPERTY));
   }
 }

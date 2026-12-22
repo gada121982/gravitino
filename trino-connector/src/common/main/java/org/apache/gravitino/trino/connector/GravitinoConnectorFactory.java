@@ -53,6 +53,7 @@ public class GravitinoConnectorFactory implements ConnectorFactory {
   private static final Logger LOG = Logger.get(GravitinoConnectorFactory.class);
   private static final int MIN_SUPPORT_TRINO_SPI_VERSION = 469;
   private static final int MAX_SUPPORT_TRINO_SPI_VERSION = Integer.MAX_VALUE;
+  private static final int MIN_ICEBERG_REST_TABLE_LOOKUP_TRINO_SPI_VERSION = 482;
   private static final Pattern TRINO_SPI_VERSION_PATTERN = Pattern.compile("^(\\d+)");
   private static final Set<String> SECURITY_SENSITIVE_PROPERTY_SUFFIXES =
       Set.of("password", "secret", "token", "credential", "accesskey", "secretkey", "privatekey");
@@ -225,6 +226,18 @@ public class GravitinoConnectorFactory implements ConnectorFactory {
           "The trino-connector-%s-%s does not fully support catalog name with metalake. "
               + "The DROP CATALOG operation may not work correctly when catalog names carry the metalake.",
           getMinSupportTrinoSpiVersion(), getMaxSupportTrinoSpiVersion());
+    }
+
+    // Before that version, Trino keeps the Iceberg REST session of a user across queries, with the
+    // token of the first one: the Iceberg REST server could check another token than the one the
+    // query carries.
+    if (config.isIcebergRestTableLookupEnabled()
+        && trinoVersion < MIN_ICEBERG_REST_TABLE_LOOKUP_TRINO_SPI_VERSION) {
+      throw new TrinoException(
+          GravitinoErrorCode.GRAVITINO_UNSUPPORTED_TRINO_VERSION,
+          String.format(
+              "gravitino.iceberg.rest-table-lookup-enabled requires Trino %d or later, this is %d",
+              MIN_ICEBERG_REST_TABLE_LOOKUP_TRINO_SPI_VERSION, trinoVersion));
     }
 
     // skip version validation

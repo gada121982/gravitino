@@ -19,17 +19,23 @@
 package org.apache.gravitino.trino.connector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import io.trino.spi.StandardErrorCode;
+import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ConnectorMetadata;
 import io.trino.spi.connector.ConnectorSession;
+import io.trino.spi.connector.ConnectorTableHandle;
 import io.trino.spi.connector.ConnectorViewDefinition;
 import io.trino.spi.connector.SchemaTableName;
 import java.util.List;
@@ -106,6 +112,63 @@ public class TestGravitinoMetadataView {
   }
 
   @Test
+  public void testTableFoundInternallyIsNotAskedForAsAView() {
+    SchemaTableName name = new SchemaTableName("s", "t1");
+    CatalogConnectorMetadata catalogMetadata = mock(CatalogConnectorMetadata.class);
+    ConnectorMetadata internalMetadata = mock(ConnectorMetadata.class);
+    when(internalMetadata.getTableHandle(any(), eq(name), any(), any()))
+        .thenReturn(mock(ConnectorTableHandle.class));
+    GravitinoMetadata metadata = createInternalLookup(catalogMetadata, internalMetadata);
+
+    ConnectorSession session = mock(ConnectorSession.class);
+    assertTrue(metadata.getView(session, name).isEmpty());
+    assertFalse(metadata.isView(session, name));
+    verifyNoInteractions(catalogMetadata);
+  }
+
+  @Test
+  public void testViewIsLoadedWhenNoTableIsFoundInternally() {
+    SchemaTableName name = new SchemaTableName("s", "v1");
+    GravitinoView view =
+        new GravitinoView("s", "v1", List.of(), null, Map.of(), "select 1", null, null);
+    CatalogConnectorMetadata catalogMetadata = mock(CatalogConnectorMetadata.class);
+    when(catalogMetadata.getViewIfPresent("s", "v1")).thenReturn(Optional.of(view));
+    ConnectorMetadata internalMetadata = mock(ConnectorMetadata.class);
+    // No table of that name, then a lookup that fails, such as for a user without privileges.
+    when(internalMetadata.getTableHandle(any(), any(), any(), any()))
+        .thenReturn(null)
+        .thenThrow(new TrinoException(StandardErrorCode.PERMISSION_DENIED, "no privilege"));
+    GravitinoMetadata metadata = createInternalLookup(catalogMetadata, internalMetadata);
+
+    ConnectorSession session = mock(ConnectorSession.class);
+    assertTrue(metadata.isView(session, name));
+    assertTrue(metadata.isView(session, name));
+    verify(internalMetadata, times(2)).getTableHandle(any(), any(), any(), any());
+  }
+
+  @Test
+  public void testListedViewsAreNotLookedUpAsTables() {
+    GravitinoView view =
+        new GravitinoView("s", "v1", List.of(), null, Map.of(), "select 1", null, null);
+    CatalogConnectorMetadata catalogMetadata = mock(CatalogConnectorMetadata.class);
+    when(catalogMetadata.listViews("s")).thenReturn(List.of("v1", "v2"));
+    when(catalogMetadata.getViewIfPresent("s", "v1")).thenReturn(Optional.of(view));
+    when(catalogMetadata.getViewIfPresent("s", "v2")).thenReturn(Optional.empty());
+    ConnectorViewDefinition definition = mock(ConnectorViewDefinition.class);
+    CatalogConnectorMetadataAdapter adapter = mock(CatalogConnectorMetadataAdapter.class);
+    when(adapter.looksUpTablesInternally(any())).thenReturn(true);
+    when(adapter.getViewDefinition(eq(view), any(), anyBoolean())).thenReturn(definition);
+    ConnectorMetadata internalMetadata = mock(ConnectorMetadata.class);
+    GravitinoMetadata metadata =
+        new ExposedGravitinoMetadata(catalogMetadata, adapter, internalMetadata);
+
+    assertEquals(
+        Map.of(new SchemaTableName("s", "v1"), definition),
+        metadata.getViews(mock(ConnectorSession.class), Optional.of("s")));
+    verifyNoInteractions(internalMetadata);
+  }
+
+  @Test
   public void testDropViewDelegates() {
     CatalogConnectorMetadata catalogMetadata = mock(CatalogConnectorMetadata.class);
     GravitinoMetadata metadata = createTestMetadata(catalogMetadata);
@@ -170,6 +233,13 @@ public class TestGravitinoMetadataView {
       CatalogConnectorMetadata catalogMetadata, CatalogConnectorMetadataAdapter metadataAdapter) {
     ConnectorMetadata internalMetadata = mock(ConnectorMetadata.class);
     return new ExposedGravitinoMetadata(catalogMetadata, metadataAdapter, internalMetadata);
+  }
+
+  private static GravitinoMetadata createInternalLookup(
+      CatalogConnectorMetadata catalogMetadata, ConnectorMetadata internalMetadata) {
+    CatalogConnectorMetadataAdapter adapter = mock(CatalogConnectorMetadataAdapter.class);
+    when(adapter.looksUpTablesInternally(any())).thenReturn(true);
+    return new ExposedGravitinoMetadata(catalogMetadata, adapter, internalMetadata);
   }
 
   /**
