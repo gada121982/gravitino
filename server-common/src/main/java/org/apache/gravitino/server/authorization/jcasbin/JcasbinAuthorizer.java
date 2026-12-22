@@ -1318,10 +1318,13 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
 
   /**
    * Returns true when the cached owner type and ID match the given principal or one of the
-   * principal's groups. The user id is resolved via the version-validated {@link #loadUserInfo}
-   * cache so back-to-back ownership checks in the same request do not re-query {@code user_meta}.
-   * Group ids are resolved via {@link #loadGroupInfo}, which deduplicates within the request via
-   * {@code requestContext.groupInfoCache} and avoids loading full group entity objects.
+   * principal's groups. The first check of a request reads the caller, its groups and its roles in
+   * one round trip through {@link #prefetchUserAndGroupInfo}, so that neither a further group nor
+   * the privilege check that usually follows costs another one. The user id is resolved via the
+   * version-validated {@link #loadUserInfo} cache so back-to-back ownership checks in the same
+   * request do not re-query {@code user_meta}. Group ids are resolved via {@link #loadGroupInfo},
+   * which deduplicates within the request via {@code requestContext.groupInfoCache} and avoids
+   * loading full group entity objects.
    */
   private boolean ownerMatchesUserOrGroups(
       Optional<OwnerInfo> owner,
@@ -1332,15 +1335,23 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
       return false;
     }
     OwnerInfo ownerInfo = owner.get();
-    if (Entity.EntityType.USER.name().equalsIgnoreCase(ownerInfo.getOwnerType())) {
+    boolean userOwner = Entity.EntityType.USER.name().equalsIgnoreCase(ownerInfo.getOwnerType());
+    if (!userOwner && !Entity.EntityType.GROUP.name().equalsIgnoreCase(ownerInfo.getOwnerType())) {
+      return false;
+    }
+    List<String> groupNames = principalGroupNames(principal);
+    // The request keeps the prefetched roles as those of the caller, so nobody else is prefetched.
+    Principal caller = PrincipalUtils.getCurrentPrincipal();
+    if (principal.getName().equals(caller.getName())
+        && groupNames.equals(principalGroupNames(caller))) {
+      prefetchUserAndGroupInfo(metalake, principal.getName(), groupNames, requestContext);
+    }
+    if (userOwner) {
       Optional<UserUpdatedAt> userInfo =
           loadUserInfo(metalake, principal.getName(), requestContext);
       return userInfo.isPresent() && userInfo.get().getUserId() == ownerInfo.getOwnerId();
     }
-    if (!Entity.EntityType.GROUP.name().equalsIgnoreCase(ownerInfo.getOwnerType())) {
-      return false;
-    }
-    for (String groupName : principalGroupNames(principal)) {
+    for (String groupName : groupNames) {
       Optional<GroupUpdatedAt> groupInfo = loadGroupInfo(metalake, groupName, requestContext);
       if (groupInfo.isPresent() && groupInfo.get().getGroupId() == ownerInfo.getOwnerId()) {
         return true;

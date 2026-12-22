@@ -3950,8 +3950,9 @@ public class TestJcasbinAuthorizer {
     verify(userMetaMapper).batchGetAuthSubjectsForUser(eq(METALAKE), eq(USERNAME), anyList());
   }
 
+  /** The owner check of a request already reads what its later privilege checks need. */
   @Test
-  public void testPrefetchRunsAfterOwnerUserInfoLookup() throws Exception {
+  public void testOwnerCheckPrefetchesTheCallerForLaterChecks() throws Exception {
     Principal currentPrincipal = PrincipalUtils.getCurrentPrincipal();
     RoleEntity allowRole =
         mockRoleInStore(ALLOW_ROLE_ID, "allowRole", ImmutableList.of(getAllowSecurableObject()));
@@ -3963,15 +3964,99 @@ public class TestJcasbinAuthorizer {
 
     AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
     MetadataObject catalog = MetadataObjects.of(null, "testCatalog", MetadataObject.Type.CATALOG);
-
-    assertFalse(jcasbinAuthorizer.isOwner(currentPrincipal, METALAKE, catalog, requestContext));
     Mockito.clearInvocations(userMetaMapper, roleMetaMapper);
 
+    assertFalse(jcasbinAuthorizer.isOwner(currentPrincipal, METALAKE, catalog, requestContext));
     assertTrue(
         jcasbinAuthorizer.authorize(
             currentPrincipal, METALAKE, catalog, USE_CATALOG, requestContext));
     verify(userMetaMapper).batchGetAuthSubjectsForUser(eq(METALAKE), eq(USERNAME), anyList());
+    // Read by the stub of the prefetch, and not once more by the owner check.
+    verify(userMetaMapper).getUserUpdatedAt(METALAKE, USERNAME);
     verify(roleMetaMapper, Mockito.never()).batchGetRoleUpdatedAt(any());
+  }
+
+  /** The number of groups does not change the number of reads. */
+  @Test
+  public void testGroupOwnerCheckReadsAllGroupsAtOnce() throws Exception {
+    UserPrincipal groupPrincipal =
+        new UserPrincipal(
+            USERNAME,
+            ImmutableList.of(
+                new UserGroup(Optional.empty(), "firstGroup"),
+                new UserGroup(Optional.empty(), "unknownGroup"),
+                new UserGroup(Optional.empty(), GROUP_NAME)));
+    principalUtilsMockedStatic.when(PrincipalUtils::getCurrentPrincipal).thenReturn(groupPrincipal);
+    try {
+      mockNoDirectUserRoles();
+      mockGroupWithRoles(99L, "firstGroup", ImmutableList.of(), ImmutableList.of());
+      when(groupMetaMapper.getGroupUpdatedAt(eq(METALAKE), eq("unknownGroup"))).thenReturn(null);
+      mockGroupWithRoles(GROUP_NAME, ImmutableList.of(), ImmutableList.of());
+      when(ownerMetaMapper.selectOwnerByMetadataObjectIdAndType(eq(CATALOG_ID), eq("CATALOG")))
+          .thenReturn(new OwnerInfo(GROUP_ID, "GROUP"));
+      getOwnerRelCache(jcasbinAuthorizer).invalidateAll();
+      Mockito.clearInvocations(userMetaMapper, groupMetaMapper, roleMetaMapper);
+
+      AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
+      assertTrue(
+          jcasbinAuthorizer.isOwner(groupPrincipal, METALAKE, catalogObject(), requestContext));
+      assertFalse(
+          jcasbinAuthorizer.authorize(
+              groupPrincipal, METALAKE, catalogObject(), USE_CATALOG, requestContext));
+
+      verify(userMetaMapper)
+          .batchGetAuthSubjectsForUser(
+              METALAKE, USERNAME, ImmutableList.of("firstGroup", "unknownGroup", GROUP_NAME));
+      // Read by the stub of the prefetch only, also the group that does not exist.
+      for (String group : ImmutableList.of("firstGroup", "unknownGroup", GROUP_NAME)) {
+        verify(groupMetaMapper).getGroupUpdatedAt(METALAKE, group);
+      }
+    } finally {
+      principalUtilsMockedStatic
+          .when(PrincipalUtils::getCurrentPrincipal)
+          .thenReturn(new UserPrincipal(USERNAME));
+    }
+  }
+
+  /** An owner check that cannot read the caller fails, as before, instead of granting access. */
+  @Test
+  public void testOwnerCheckFailsWhenTheCallerCannotBeRead() throws Exception {
+    Principal currentPrincipal = PrincipalUtils.getCurrentPrincipal();
+    when(ownerMetaMapper.selectOwnerByMetadataObjectIdAndType(eq(CATALOG_ID), eq("CATALOG")))
+        .thenReturn(new OwnerInfo(USER_ID, "USER"));
+    getOwnerRelCache(jcasbinAuthorizer).invalidateAll();
+    UserMetaMapper failingMapper = mock(UserMetaMapper.class);
+    when(failingMapper.batchGetAuthSubjectsForUser(anyString(), anyString(), anyList()))
+        .thenThrow(new RuntimeException("auth subject database unavailable"));
+    sessionUtilsMockedStatic
+        .when(() -> SessionUtils.getWithoutCommit(eq(UserMetaMapper.class), any()))
+        .thenAnswer(
+            invocation -> {
+              Function<UserMetaMapper, ?> query = invocation.getArgument(1);
+              return query.apply(failingMapper);
+            });
+    try {
+      AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
+      assertThrows(
+          RuntimeException.class,
+          () ->
+              jcasbinAuthorizer.isOwner(
+                  currentPrincipal, METALAKE, catalogObject(), requestContext));
+      assertFalse(
+          jcasbinAuthorizer.authorize(
+              currentPrincipal, METALAKE, catalogObject(), USE_CATALOG, requestContext));
+    } finally {
+      sessionUtilsMockedStatic
+          .when(() -> SessionUtils.getWithoutCommit(eq(UserMetaMapper.class), any()))
+          .thenAnswer(
+              invocation -> {
+                Function<UserMetaMapper, ?> query = invocation.getArgument(1);
+                return query.apply(userMetaMapper);
+              });
+    }
+    assertTrue(
+        jcasbinAuthorizer.isOwner(
+            currentPrincipal, METALAKE, catalogObject(), new AuthorizationRequestContext()));
   }
 
   @Test
@@ -4078,8 +4163,12 @@ public class TestJcasbinAuthorizer {
     when(ownerMetaMapper.selectOwnerByMetadataObjectIdAndType(eq(CATALOG_ID), eq("CATALOG")))
         .thenReturn(groupOwnerInfo);
     getOwnerRelCache(jcasbinAuthorizer).invalidateAll();
+    Mockito.clearInvocations(userMetaMapper);
 
     assertTrue(doAuthorizeOwner(ownerGroupPrincipal));
+    // The groups of another principal must not be recorded as those of the caller.
+    verify(userMetaMapper, Mockito.never())
+        .batchGetAuthSubjectsForUser(anyString(), anyString(), anyList());
   }
 
   @Test
