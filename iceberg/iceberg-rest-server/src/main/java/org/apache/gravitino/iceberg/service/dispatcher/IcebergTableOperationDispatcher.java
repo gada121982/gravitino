@@ -20,6 +20,7 @@
 package org.apache.gravitino.iceberg.service.dispatcher;
 
 import java.util.Optional;
+import org.apache.gravitino.iceberg.service.TableVersion;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -215,5 +216,18 @@ public interface IcebergTableOperationDispatcher {
    *     support this operation
    */
   Optional<String> getTableMetadataLocation(
+      IcebergRequestContext context, TableIdentifier tableIdentifier);
+
+  /**
+   * Finds out, without loading a table, whether it still is in the version that was loaded last.
+   * Unlike {@link #getTableMetadataLocation}, this also tells the columns of the table, on which
+   * its read restrictions depend.
+   *
+   * @param context Iceberg REST request context information.
+   * @param tableIdentifier The Iceberg table identifier.
+   * @return the version loaded last if the catalog confirms that it is the current one, or empty if
+   *     only a complete load can tell the current version
+   */
+  Optional<TableVersion> getUnchangedTableVersion(
       IcebergRequestContext context, TableIdentifier tableIdentifier);
 }

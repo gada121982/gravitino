@@ -23,6 +23,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceLoader;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
+import org.apache.iceberg.Schema;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.slf4j.LoggerFactory;
@@ -33,8 +34,8 @@ public interface IcebergReadRestrictionLoader {
   /**
    * Returns whether this loader may vary a load-table response independently of table metadata.
    *
-   * <p>When enabled, the REST endpoint bypasses its metadata-location-only conditional GET fast
-   * path and resolves the complete response before evaluating the ETag.
+   * <p>When enabled, the REST endpoint does not decide a conditional GET by the metadata location
+   * alone: the ETag also depends on {@link #etagSeed}.
    *
    * @return {@code true} when read restrictions may be loaded
    */
@@ -52,6 +53,17 @@ public interface IcebergReadRestrictionLoader {
    */
   Result load(
       IcebergRequestContext context, TableIdentifier tableIdentifier, LoadTableResponse response);
+
+  /**
+   * Resolves the ETag seed of one authenticated load-table request without the response itself.
+   *
+   * @param context authenticated Iceberg request context
+   * @param tableIdentifier Iceberg table identifier
+   * @param schema current schema of the table
+   * @return the same seed as that of {@link #load} for a response with this schema
+   */
+  Optional<String> etagSeed(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, Schema schema);
 
   /**
    * Restores response fields supported by an optional Iceberg distribution after snapshot
@@ -144,6 +156,12 @@ public interface IcebergReadRestrictionLoader {
               TableIdentifier tableIdentifier,
               LoadTableResponse response) {
             return Result.of(response, Optional.empty());
+          }
+
+          @Override
+          public Optional<String> etagSeed(
+              IcebergRequestContext context, TableIdentifier tableIdentifier, Schema schema) {
+            return Optional.empty();
           }
         };
 

@@ -29,7 +29,11 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedList;
 import java.util.Map;
+import java.util.Optional;
 import javax.servlet.http.HttpServletRequest;
+import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
+import org.apache.gravitino.iceberg.service.IcebergCatalogWrapperManager;
+import org.apache.gravitino.iceberg.service.TableVersion;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.EventListenerPlugin;
 import org.apache.gravitino.listener.api.event.Event;
@@ -121,6 +125,32 @@ public class TestIcebergTableEventDispatcher {
     Event event = listener.popPostEvent();
     Assertions.assertEquals(IcebergCreateTableEvent.class, event.getClass());
     assertHeadersMergedWithExtras(event, "policy-applied");
+    Assertions.assertTrue(listener.postEvents.isEmpty());
+  }
+
+  /** Like the metadata location, the version is only a question: nobody has loaded the table. */
+  @Test
+  void testUnchangedVersionComesFromTheCatalogWithoutEvents() {
+    TableVersion version = new TableVersion("s3://bucket/table/metadata/v1.json", TABLE_SCHEMA);
+    CatalogWrapperForREST wrapper = mock(CatalogWrapperForREST.class);
+    when(wrapper.unchangedVersion(TABLE_ID)).thenReturn(Optional.of(version));
+    IcebergCatalogWrapperManager manager = mock(IcebergCatalogWrapperManager.class);
+    when(manager.getCatalogWrapper(CATALOG)).thenReturn(wrapper);
+    IcebergRequestContext context = mock(IcebergRequestContext.class);
+    when(context.catalogName()).thenReturn(CATALOG);
+    RecordingListener listener = new RecordingListener();
+    IcebergTableOperationDispatcher dispatcher =
+        new IcebergTableHookDispatcher(
+            dispatcher(listener, new IcebergTableOperationExecutor(manager, Optional.empty())),
+            mock(IcebergNamespaceOperationDispatcher.class));
+
+    Assertions.assertEquals(
+        Optional.of(version), dispatcher.getUnchangedTableVersion(context, TABLE_ID));
+
+    // A catalog that cannot tell leaves it to a complete load.
+    when(wrapper.unchangedVersion(TABLE_ID)).thenCallRealMethod();
+    Assertions.assertEquals(
+        Optional.empty(), dispatcher.getUnchangedTableVersion(context, TABLE_ID));
     Assertions.assertTrue(listener.postEvents.isEmpty());
   }
 

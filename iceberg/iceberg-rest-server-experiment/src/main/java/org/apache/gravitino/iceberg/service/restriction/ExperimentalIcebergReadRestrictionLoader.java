@@ -80,11 +80,36 @@ public final class ExperimentalIcebergReadRestrictionLoader
   @Override
   public Result load(
       IcebergRequestContext context, TableIdentifier tableIdentifier, LoadTableResponse response) {
+    return resolveForRequest(context, tableIdentifier, response.tableMetadata().schema())
+        .map(
+            restrictions ->
+                Result.of(
+                    copyResponseBuilder(response, response.tableMetadata())
+                        .withReadRestrictions(restrictions)
+                        .build(),
+                    Optional.of(seedOf(restrictions))))
+        .orElseGet(() -> Result.of(response, Optional.empty()));
+  }
+
+  @Override
+  public Optional<String> etagSeed(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, Schema schema) {
+    return resolveForRequest(context, tableIdentifier, schema)
+        .map(ExperimentalIcebergReadRestrictionLoader::seedOf);
+  }
+
+  private static String seedOf(ReadRestrictions restrictions) {
+    return ReadRestrictionsParser.toJson(restrictions);
+  }
+
+  /** Returns the restrictions of a table for the user of a request, or empty if there are none. */
+  private static Optional<ReadRestrictions> resolveForRequest(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, Schema schema) {
     GravitinoEnv environment = GravitinoEnv.getInstance();
     PolicyDispatcher policyDispatcher = environment.internalPolicyDispatcher();
     AccessControlDispatcher accessControlDispatcher = environment.internalAccessControlDispatcher();
     if (policyDispatcher == null) {
-      return Result.of(response, Optional.empty());
+      return Optional.empty();
     }
     if (accessControlDispatcher == null) {
       throw new IllegalStateException(
@@ -106,7 +131,6 @@ public final class ExperimentalIcebergReadRestrictionLoader
     NameIdentifierUtil.checkMetadataObjectName(
         NameIdentifierUtil.ofSchema(metalake, catalogName, tableName.namespace().level(2)),
         Entity.EntityType.SCHEMA);
-    Schema schema = response.tableMetadata().schema();
     MetadataObject table = NameIdentifierUtil.toMetadataObject(tableName, Entity.EntityType.TABLE);
     Map<Integer, MetadataObject> columns = new LinkedHashMap<>();
     for (Types.NestedField field : schema.columns()) {
@@ -132,14 +156,7 @@ public final class ExperimentalIcebergReadRestrictionLoader
         new IdentityBindingContext(context.userName(), metalake, accessControlDispatcher);
     ReadRestrictions restrictions =
         resolveForLoad(rowPolicies, maskPolicies, schema, bindingContext);
-    if (restrictions.isEmpty()) {
-      return Result.of(response, Optional.empty());
-    }
-
-    LoadTableResponse.Builder builder =
-        copyResponseBuilder(response, response.tableMetadata()).withReadRestrictions(restrictions);
-    String signature = ReadRestrictionsParser.toJson(restrictions);
-    return Result.of(builder.build(), Optional.of(signature));
+    return restrictions.isEmpty() ? Optional.empty() : Optional.of(restrictions);
   }
 
   @Override

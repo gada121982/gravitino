@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
+import org.apache.gravitino.iceberg.service.TableVersion;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.event.BaseEvent;
 import org.apache.gravitino.listener.api.event.IcebergCreateTableEvent;
@@ -389,6 +390,12 @@ public class IcebergTableEventDispatcher implements IcebergTableOperationDispatc
   public Optional<String> getTableMetadataLocation(
       IcebergRequestContext context, TableIdentifier tableIdentifier) {
     return icebergTableOperationDispatcher.getTableMetadataLocation(context, tableIdentifier);
+  }
+
+  @Override
+  public Optional<TableVersion> getUnchangedTableVersion(
+      IcebergRequestContext context, TableIdentifier tableIdentifier) {
+    return icebergTableOperationDispatcher.getUnchangedTableVersion(context, tableIdentifier);
   }
 
   /**

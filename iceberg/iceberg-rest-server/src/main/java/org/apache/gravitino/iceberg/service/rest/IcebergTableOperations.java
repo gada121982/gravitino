@@ -378,14 +378,10 @@ public class IcebergTableOperations {
                 new IcebergRequestContext(httpServletRequest(), catalogName, accessDelegationMode);
 
             // Fast path: if client sent If-None-Match, try to resolve ETag without full table load
-            if (!readRestrictionLoader.enabled() && StringUtils.isNotBlank(ifNoneMatch)) {
-              Optional<String> metadataLocation =
-                  tableOperationDispatcher.getTableMetadataLocation(context, tableIdentifier);
-              if (metadataLocation.isPresent()) {
-                Optional<EntityTag> etag = generateETag(metadataLocation.get(), snapshots);
-                if (etag.isPresent() && etagMatches(ifNoneMatch, etag.get())) {
-                  return Response.notModified(etag.get()).build();
-                }
+            if (StringUtils.isNotBlank(ifNoneMatch)) {
+              Optional<EntityTag> etag = resolveETag(context, tableIdentifier, snapshots);
+              if (etag.isPresent() && etagMatches(ifNoneMatch, etag.get())) {
+                return Response.notModified(etag.get()).build();
               }
             }
 
@@ -800,22 +796,60 @@ public class IcebergTableOperations {
   }
 
   /**
+   * Resolves the ETag that a complete load would return now, without loading the table.
+   *
+   * @param context the request context
+   * @param tableIdentifier the table to load
+   * @param snapshots the snapshots query parameter value
+   * @return the current ETag, or empty if only a complete load can tell it
+   */
+  private Optional<EntityTag> resolveETag(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, String snapshots) {
+    if (!readRestrictionLoader.enabled()) {
+      Optional<String> metadataLocation =
+          tableOperationDispatcher.getTableMetadataLocation(context, tableIdentifier);
+      if (metadataLocation.isPresent()) {
+        return generateETag(metadataLocation.get(), snapshots);
+      }
+    }
+    return tableOperationDispatcher
+        .getUnchangedTableVersion(context, tableIdentifier)
+        .flatMap(
+            version ->
+                generateETag(
+                    version.metadataLocation(),
+                    snapshots,
+                    readRestrictionLoader.etagSeed(context, tableIdentifier, version.schema())));
+  }
+
+  /**
    * Checks if the client's If-None-Match header value matches the current ETag.
    *
-   * @param ifNoneMatch the If-None-Match header value from the client
+   * @param ifNoneMatch the If-None-Match header value from the client: one ETag, or a
+   *     comma-separated list of the ETags of all representations that the client holds
    * @param etag the current ETag
-   * @return true if the ETag matches (table unchanged), false otherwise
+   * @return true if one of the ETags matches (table unchanged), false otherwise
    */
   private static boolean etagMatches(String ifNoneMatch, EntityTag etag) {
     if (StringUtils.isBlank(ifNoneMatch)) {
       return false;
     }
-    // Strip quotes if present to compare the raw value
-    String clientEtag = ifNoneMatch.trim();
-    if (clientEtag.startsWith("\"") && clientEtag.endsWith("\"")) {
-      clientEtag = clientEtag.substring(1, clientEtag.length() - 1);
+    // The ETags generated here are hexadecimal, so a comma is never part of one.
+    for (String value : ifNoneMatch.split(",")) {
+      String clientEtag = value.trim();
+      // If-None-Match compares weakly, and a proxy that compresses a response weakens its ETag.
+      if (clientEtag.startsWith("W/")) {
+        clientEtag = clientEtag.substring(2);
+      }
+      // Strip quotes if present to compare the raw value
+      if (clientEtag.length() > 1 && clientEtag.startsWith("\"") && clientEtag.endsWith("\"")) {
+        clientEtag = clientEtag.substring(1, clientEtag.length() - 1);
+      }
+      if (etag.getValue().equals(clientEtag)) {
+        return true;
+      }
     }
-    return etag.getValue().equals(clientEtag);
+    return false;
   }
 
   /**

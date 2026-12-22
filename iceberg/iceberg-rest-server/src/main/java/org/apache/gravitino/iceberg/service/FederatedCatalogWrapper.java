@@ -19,21 +19,26 @@
 
 package org.apache.gravitino.iceberg.service;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
+import javax.ws.rs.core.HttpHeaders;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.credential.CredentialPrivilege;
@@ -75,6 +80,7 @@ import org.apache.iceberg.rest.responses.LoadCredentialsResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.responses.PlanTableScanResponse;
 import org.apache.iceberg.rest.responses.RemoteSignResponse;
+import org.apache.iceberg.types.TypeUtil;
 
 /**
  * A {@link CatalogWrapperForREST} for a federated Iceberg REST catalog (the underlying catalog is a
@@ -106,6 +112,9 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
   private static final String X_ICEBERG_ACCESS_DELEGATION = "X-Iceberg-Access-Delegation";
   private static final String VENDED_CREDENTIALS = "vended-credentials";
   private static final String REMOTE_SIGNING = "remote-signing";
+  // Asks for a table without credentials. A catalog that vends credentials unasked, as Lakekeeper
+  // does for S3, answers "not modified" only then: otherwise the client might need new ones.
+  private static final String CLIENT_MANAGED = "client-managed";
   // Client config key carrying the upstream catalog's advertised remote-sign endpoint.
   private static final String S3_SIGNER_ENDPOINT = "s3.signer.endpoint";
   // Reserved REST catalog property naming the path segment the remote catalog is addressed under
@@ -155,6 +164,24 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
           "gcs.decryption-key",
           "token",
           "urn:ietf:params:oauth:token-type:");
+
+  /** Upper bound on the columns kept in {@link #loadedVersions}: about 30 MB for a catalog. */
+  private static final long MAX_LOADED_VERSION_COLUMNS = 50_000L;
+
+  /** How long the version of a table that nobody loads is kept. */
+  private static final Duration LOADED_VERSION_IDLE_TIME = Duration.ofHours(1);
+
+  /**
+   * The version of each table that this server loaded last, with the ETag the remote catalog gave
+   * it. An entry says nothing about the table as it is now, nor about who may see it: {@link
+   * #unchangedVersion} uses it only when the remote catalog confirms it for the request at hand.
+   */
+  private final Cache<TableIdentifier, LoadedVersion> loadedVersions =
+      Caffeine.newBuilder()
+          .maximumWeight(MAX_LOADED_VERSION_COLUMNS)
+          .weigher((TableIdentifier identifier, LoadedVersion loaded) -> loaded.columnCount())
+          .expireAfterAccess(LOADED_VERSION_IDLE_TIME)
+          .build();
 
   /**
    * Caches whether the remote catalog advertises the scan-plan endpoint. Only successful lookups
@@ -302,6 +329,43 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
                 identifier, loadTableViaREST(identifier, false), requestCredential, privilege)
             : loadTableViaREST(identifier, requestCredential);
     return withRemoteSigning(identifier, response, accessDelegation);
+  }
+
+  /**
+   * Asks the remote catalog whether a table still is in the version that this server loaded last.
+   *
+   * <p>The remote catalog receives the same request as for a complete load, with the caller's
+   * identity, so it checks the caller's permission and the existence of the table as always. It
+   * then compares versions instead of sending the metadata. Any other answer, a failure included,
+   * leaves the decision to a complete load.
+   *
+   * @param identifier the table identifier
+   * @return the version loaded last if it is the current one, or empty if only a complete load can
+   *     tell the current version
+   */
+  @Override
+  public Optional<TableVersion> unchangedVersion(TableIdentifier identifier) {
+    LoadedVersion loaded = loadedVersions.getIfPresent(identifier);
+    if (loaded == null) {
+      return Optional.empty();
+    }
+    Map<String, String> requestHeaders =
+        ImmutableMap.of(
+            HttpHeaders.IF_NONE_MATCH, loaded.etag, X_ICEBERG_ACCESS_DELEGATION, CLIENT_MANAGED);
+    Map<String, String> responseHeaders = Maps.newTreeMap(String.CASE_INSENSITIVE_ORDER);
+    LoadTableResponse changed;
+    try {
+      changed =
+          getRESTLoadTable(
+              (RESTCatalog) getCatalog(), identifier, requestHeaders, responseHeaders::putAll);
+    } catch (RuntimeException e) {
+      LOG.debug("Cannot tell whether table {} has changed, loading it", identifier, e);
+      return Optional.empty();
+    }
+    // The client returns null for every answer without content, so the ETag has to confirm it.
+    return changed == null && loaded.etag.equals(responseHeaders.get(HttpHeaders.ETAG))
+        ? Optional.of(loaded.version)
+        : Optional.empty();
   }
 
   /**
@@ -706,17 +770,21 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
   /**
    * Sends a {@code GET {table}} request to the remote REST catalog.
    *
-   * <p>Follows the same HTTP client lifecycle as {@link #getRESTTableCredentials}. When credential
-   * vending is requested, the {@code X-Iceberg-Access-Delegation: vended-credentials} header is
-   * included so the remote catalog returns credentials inline in the load-table response.
+   * <p>Follows the same HTTP client lifecycle as {@link #getRESTTableCredentials}.
    *
    * @param restCatalog the underlying REST catalog whose properties supply the URI and auth config.
    * @param identifier the table to load.
-   * @param requestCredentialVending whether to include the access-delegation header.
-   * @return the load-table response from the remote catalog.
+   * @param requestHeaders headers to add to the request.
+   * @param responseHeaders receives the headers of the response.
+   * @return the load-table response from the remote catalog, or null if it has no content, which
+   *     only an {@code If-None-Match} request header permits.
    */
+  @Nullable
   private static LoadTableResponse getRESTLoadTable(
-      RESTCatalog restCatalog, TableIdentifier identifier, boolean requestCredentialVending) {
+      RESTCatalog restCatalog,
+      TableIdentifier identifier,
+      Map<String, String> requestHeaders,
+      Consumer<Map<String, String>> responseHeaders) {
     Map<String, String> properties = Maps.newHashMap(restCatalog.properties());
     String tablePath = ResourcePaths.forCatalogProperties(properties).table(identifier);
     Map<String, String> queryParams = ImmutableMap.of("snapshots", IcebergRESTUtils.SNAPSHOT_ALL);
@@ -729,8 +797,9 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
                 tablePath,
                 queryParams,
                 LoadTableResponse.class,
-                accessDelegationHeaders(requestCredentialVending),
-                ErrorHandlers.tableErrorHandler()));
+                requestHeaders,
+                ErrorHandlers.tableErrorHandler(),
+                responseHeaders));
   }
 
   /**
@@ -806,8 +875,22 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
 
   private LoadTableResponse loadTableViaREST(
       TableIdentifier identifier, boolean requestCredential) {
+    // When credential vending is requested, the remote catalog returns credentials inline.
+    Map<String, String> responseHeaders = Maps.newTreeMap(String.CASE_INSENSITIVE_ORDER);
     LoadTableResponse upstream =
-        getRESTLoadTable((RESTCatalog) getCatalog(), identifier, requestCredential);
+        getRESTLoadTable(
+            (RESTCatalog) getCatalog(),
+            identifier,
+            accessDelegationHeaders(requestCredential),
+            responseHeaders::putAll);
+    TableMetadata metadata = upstream.tableMetadata();
+    String etag = responseHeaders.get(HttpHeaders.ETAG);
+    if (StringUtils.isNotBlank(etag) && StringUtils.isNotBlank(metadata.metadataFileLocation())) {
+      loadedVersions.put(
+          identifier,
+          new LoadedVersion(
+              etag, new TableVersion(metadata.metadataFileLocation(), metadata.schema())));
+    }
     return rewriteRemoteLoadTable(identifier, upstream);
   }
 
@@ -1099,5 +1182,20 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
     }
 
     return true;
+  }
+
+  /** A version of a table that was loaded, with the ETag that the remote catalog gave it. */
+  private static final class LoadedVersion {
+    private final String etag;
+    private final TableVersion version;
+
+    private LoadedVersion(String etag, TableVersion version) {
+      this.etag = etag;
+      this.version = version;
+    }
+
+    private int columnCount() {
+      return 1 + TypeUtil.indexById(version.schema().asStruct()).size();
+    }
   }
 }

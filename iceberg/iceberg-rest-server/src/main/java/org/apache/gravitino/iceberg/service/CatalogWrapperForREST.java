@@ -256,6 +256,17 @@ public class CatalogWrapperForREST extends IcebergCatalogWrapper {
   }
 
   /**
+   * Finds out, without loading a table, whether it still is in the version that was loaded last.
+   *
+   * @param identifier the table identifier
+   * @return the version loaded last if the catalog confirms that it is the current one, or empty if
+   *     only a complete load can tell the current version, which is all that this class can do
+   */
+  public Optional<TableVersion> unchangedVersion(TableIdentifier identifier) {
+    return Optional.empty();
+  }
+
+  /**
    * Registers a table. An overwrite with a metadata file that belongs to a different table (another
    * table UUID) is refused before anything is written: Iceberg would replace the table and then
    * fail the request when it reads the replaced table back.

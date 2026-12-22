@@ -21,6 +21,7 @@ package org.apache.gravitino.iceberg.service.restriction;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -44,6 +45,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.GravitinoEnv;
@@ -254,6 +257,49 @@ public class TestExperimentalIcebergReadRestrictionLoader {
     assertEquals(response.config(), result.response().config());
     assertSame(remoteSigningConfig, result.response().remoteSigningConfig());
     assertSame(labels, result.response().labels());
+  }
+
+  @Test
+  void testEtagSeedIsThatOfTheCompleteLoad() throws Exception {
+    AtomicReference<PolicyEntity[]> tablePolicies = new AtomicReference<>(new PolicyEntity[0]);
+    PolicyDispatcher dispatcher = mock(PolicyDispatcher.class, CALLS_REAL_METHODS);
+    when(dispatcher.listPolicyInfosForMetadataObject(eq(METALAKE), any(MetadataObject.class)))
+        .thenAnswer(
+            invocation ->
+                invocation.<MetadataObject>getArgument(1).type() == MetadataObject.Type.TABLE
+                    ? tablePolicies.get()
+                    : new PolicyEntity[0]);
+    AccessControlDispatcher accessControl = mock(AccessControlDispatcher.class);
+    TableIdentifier table = TableIdentifier.of("schema", "table");
+    assertEquals(Optional.empty(), etagSeed(dispatcher, accessControl));
+
+    tablePolicies.set(
+        new PolicyEntity[] {
+          rowPolicy(1, "regional", "(region STRING) RETURNS BOOLEAN -> region = 'US'")
+        });
+    Optional<String> seed = etagSeed(dispatcher, accessControl);
+    assertTrue(seed.isPresent());
+    assertEquals(load(dispatcher, table, response(SCHEMA)).etagSeed(), seed);
+
+    tablePolicies.set(
+        new PolicyEntity[] {
+          rowPolicy(1, "regional", "(region STRING) RETURNS BOOLEAN -> region = 'VN'")
+        });
+    assertNotEquals(seed, etagSeed(dispatcher, accessControl));
+
+    // Whatever keeps a complete load from resolving the restrictions fails here in the same way.
+    tablePolicies.set(
+        new PolicyEntity[] {
+          rowPolicy(1, "broken", "(missing STRING) RETURNS BOOLEAN -> missing = 'US'")
+        });
+    IllegalArgumentException loadFailure =
+        assertThrows(
+            IllegalArgumentException.class, () -> load(dispatcher, table, response(SCHEMA)));
+    IllegalArgumentException seedFailure =
+        assertThrows(IllegalArgumentException.class, () -> etagSeed(dispatcher, accessControl));
+    assertEquals(loadFailure.getMessage(), seedFailure.getMessage());
+    assertThrows(IllegalStateException.class, () -> etagSeed(dispatcher, null));
+    assertEquals(Optional.empty(), etagSeed(null, null));
   }
 
   @Test
@@ -1297,6 +1343,33 @@ public class TestExperimentalIcebergReadRestrictionLoader {
       TableIdentifier table,
       LoadTableResponse response)
       throws Exception {
+    return withLoader(
+        dispatcher,
+        accessControlDispatcher,
+        metalake,
+        catalog,
+        (loader, request) -> loader.load(request, table, response));
+  }
+
+  private static Optional<String> etagSeed(
+      PolicyDispatcher dispatcher, AccessControlDispatcher accessControlDispatcher)
+      throws Exception {
+    return withLoader(
+        dispatcher,
+        accessControlDispatcher,
+        METALAKE,
+        "catalog",
+        (loader, request) ->
+            loader.etagSeed(request, TableIdentifier.of("schema", "table"), SCHEMA));
+  }
+
+  private static <T> T withLoader(
+      PolicyDispatcher dispatcher,
+      AccessControlDispatcher accessControlDispatcher,
+      String metalake,
+      String catalog,
+      BiFunction<IcebergReadRestrictionLoader, IcebergRequestContext, T> operation)
+      throws Exception {
     GravitinoEnv environment = GravitinoEnv.getInstance();
     PolicyDispatcher originalDispatcher = environment.internalPolicyDispatcher();
     AccessControlDispatcher originalAccessControl = environment.internalAccessControlDispatcher();
@@ -1315,7 +1388,7 @@ public class TestExperimentalIcebergReadRestrictionLoader {
       when(request.metalakeName()).thenReturn(metalake);
       when(request.simpleCatalogName()).thenReturn(catalog);
       when(request.userName()).thenReturn("alice");
-      return new ExperimentalIcebergReadRestrictionLoader().load(request, table, response);
+      return operation.apply(new ExperimentalIcebergReadRestrictionLoader(), request);
     } finally {
       FieldUtils.writeField(environment, "internalPolicyDispatcher", originalDispatcher, true);
       FieldUtils.writeField(

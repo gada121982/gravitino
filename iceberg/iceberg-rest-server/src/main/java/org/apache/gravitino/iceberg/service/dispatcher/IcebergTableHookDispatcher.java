@@ -29,6 +29,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
+import org.apache.gravitino.iceberg.service.TableVersion;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.lock.TreeLockUtils;
@@ -261,6 +262,12 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
   public Optional<String> getTableMetadataLocation(
       IcebergRequestContext context, TableIdentifier tableIdentifier) {
     return dispatcher.getTableMetadataLocation(context, tableIdentifier);
+  }
+
+  @Override
+  public Optional<TableVersion> getUnchangedTableVersion(
+      IcebergRequestContext context, TableIdentifier tableIdentifier) {
+    return dispatcher.getUnchangedTableVersion(context, tableIdentifier);
   }
 
   @VisibleForTesting
