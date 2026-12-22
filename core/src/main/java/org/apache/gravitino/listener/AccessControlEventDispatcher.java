@@ -638,6 +638,12 @@ public class AccessControlEventDispatcher implements AccessControlDispatcher {
 
   /** {@inheritDoc} */
   @Override
+  public boolean roleExists(String metalake, String role) {
+    return dispatcher.roleExists(metalake, role);
+  }
+
+  /** {@inheritDoc} */
+  @Override
   public boolean deleteRole(String metalake, String role) throws NoSuchMetalakeException {
     String initiator = PrincipalUtils.getCurrentUserName();
 

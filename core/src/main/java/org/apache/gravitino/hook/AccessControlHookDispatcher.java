@@ -258,6 +258,11 @@ public class AccessControlHookDispatcher implements AccessControlDispatcher {
   }
 
   @Override
+  public boolean roleExists(String metalake, String role) {
+    return dispatcher.roleExists(metalake, role);
+  }
+
+  @Override
   public boolean deleteRole(String metalake, String role) throws NoSuchMetalakeException {
     Role oldRole = null;
     try {

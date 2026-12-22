@@ -46,10 +46,8 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AccessControlDispatcher;
 import org.apache.gravitino.authorization.Group;
-import org.apache.gravitino.authorization.Role;
 import org.apache.gravitino.authorization.User;
 import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
-import org.apache.gravitino.exceptions.NoSuchRoleException;
 import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.iceberg.service.provider.IcebergConfigProvider;
@@ -202,10 +200,11 @@ public class TestExperimentalIcebergReadRestrictionLoader {
     ArgumentCaptor<MetadataObject> objects = ArgumentCaptor.forClass(MetadataObject.class);
     verify(dispatcher, times(4)).listPolicyInfosForMetadataObject(eq(METALAKE), objects.capture());
     verify(dispatcher, times(1)).listPolicyInfosForMetadataObjects(eq(METALAKE), any());
-    assertEquals(MetadataObject.Type.TABLE, objects.getAllValues().get(0).type());
-    for (int index = 1; index < 4; index++) {
+    // Columns come first so that checking the objects loads the table once, not twice.
+    for (int index = 0; index < 3; index++) {
       assertEquals(MetadataObject.Type.COLUMN, objects.getAllValues().get(index).type());
     }
+    assertEquals(MetadataObject.Type.TABLE, objects.getAllValues().get(3).type());
   }
 
   @Test
@@ -774,10 +773,9 @@ public class TestExperimentalIcebergReadRestrictionLoader {
   @Test
   void testRoleMembershipUsesRolesGrantedDirectlyToTheUser() throws Exception {
     AccessControlDispatcher dispatcher = mock(AccessControlDispatcher.class);
-    when(dispatcher.getRole(METALAKE, "analyst")).thenReturn(mock(Role.class));
-    when(dispatcher.getRole(METALAKE, "finance")).thenReturn(mock(Role.class));
-    when(dispatcher.getRole(METALAKE, "dropped"))
-        .thenThrow(new NoSuchRoleException("Role %s does not exist", "dropped"));
+    when(dispatcher.roleExists(METALAKE, "analyst")).thenReturn(true);
+    when(dispatcher.roleExists(METALAKE, "finance")).thenReturn(true);
+    when(dispatcher.roleExists(METALAKE, "dropped")).thenReturn(false);
     User alice = mock(User.class);
     when(alice.roles()).thenReturn(Arrays.asList("analyst", "other"));
     when(dispatcher.getUser(METALAKE, "alice")).thenReturn(alice);
@@ -797,7 +795,9 @@ public class TestExperimentalIcebergReadRestrictionLoader {
 
     // One user lookup per request, one role lookup per distinct role.
     verify(dispatcher, times(1)).getUser(METALAKE, "alice");
-    verify(dispatcher, times(1)).getRole(METALAKE, "analyst");
+    verify(dispatcher, times(1)).roleExists(METALAKE, "analyst");
+    // The privileges of the role are never loaded.
+    verify(dispatcher, times(0)).getRole(any(), any());
     // Roles are read from Gravitino, not from the groups of the authenticated principal.
     verify(dispatcher, times(0)).getGroup(any(), any());
   }
@@ -805,12 +805,13 @@ public class TestExperimentalIcebergReadRestrictionLoader {
   @Test
   void testUnresolvedRoleLookupDoesNotBecomeNonMembership() throws Exception {
     AccessControlDispatcher unknownUser = mock(AccessControlDispatcher.class);
-    when(unknownUser.getRole(METALAKE, "analyst")).thenReturn(mock(Role.class));
+    when(unknownUser.roleExists(METALAKE, "analyst")).thenReturn(true);
     when(unknownUser.getUser(METALAKE, "alice"))
         .thenThrow(new NoSuchUserException("User %s does not exist", "alice"));
 
     AccessControlDispatcher failing = mock(AccessControlDispatcher.class);
-    when(failing.getRole(METALAKE, "analyst")).thenThrow(new IllegalStateException("store down"));
+    when(failing.roleExists(METALAKE, "analyst"))
+        .thenThrow(new IllegalStateException("store down"));
 
     PrincipalUtils.doAs(
         new UserPrincipal("alice"),
@@ -837,9 +838,8 @@ public class TestExperimentalIcebergReadRestrictionLoader {
   @Test
   void testRolePolicySelectsBranchAndUnknownRoleFailsLoad() throws Exception {
     AccessControlDispatcher dispatcher = mock(AccessControlDispatcher.class);
-    when(dispatcher.getRole(METALAKE, "analyst")).thenReturn(mock(Role.class));
-    when(dispatcher.getRole(METALAKE, "dropped"))
-        .thenThrow(new NoSuchRoleException("Role %s does not exist", "dropped"));
+    when(dispatcher.roleExists(METALAKE, "analyst")).thenReturn(true);
+    when(dispatcher.roleExists(METALAKE, "dropped")).thenReturn(false);
     User alice = mock(User.class);
     when(alice.roles()).thenReturn(Collections.singletonList("analyst"));
     when(dispatcher.getUser(METALAKE, "alice")).thenReturn(alice);

@@ -368,6 +368,14 @@ public class AccessControlManager implements AccessControlDispatcher {
   }
 
   @Override
+  public boolean roleExists(String metalake, String role) {
+    return TreeLockUtils.doWithTreeLock(
+        AuthorizationUtils.ofRole(metalake, role),
+        LockType.READ,
+        () -> roleManager.roleExists(metalake, role));
+  }
+
+  @Override
   public boolean deleteRole(String metalake, String role) throws NoSuchMetalakeException {
     return TreeLockUtils.doWithTreeLock(
         NameIdentifier.of(AuthorizationUtils.ofRoleNamespace(metalake).levels()),

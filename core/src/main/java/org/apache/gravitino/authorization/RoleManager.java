@@ -108,6 +108,16 @@ class RoleManager {
     }
   }
 
+  boolean roleExists(String metalake, String role) {
+    try {
+      return store.exists(AuthorizationUtils.ofRole(metalake, role), Entity.EntityType.ROLE);
+    } catch (IOException ioe) {
+      LOG.error(
+          "Checking role {} in the metalake {} failed due to storage issues", role, metalake, ioe);
+      throw new RuntimeException(ioe);
+    }
+  }
+
   boolean deleteRole(String metalake, String role) {
     try {
       NameIdentifier ident = AuthorizationUtils.ofRole(metalake, role);

@@ -250,6 +250,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     if (entityType == Entity.EntityType.SEMANTIC_MODEL) {
       return SemanticModelMetaService.getInstance().semanticModelExists(ident);
     }
+    if (entityType == Entity.EntityType.ROLE) {
+      // Loading a role resolves the name of every securable object it holds.
+      return RoleMetaService.getInstance().roleExists(ident);
+    }
     try {
       Entity entity = get(ident, entityType);
       return entity != null;

@@ -395,6 +395,26 @@ public class RoleMetaService {
     return POConverters.fromRolePO(rolePO, securableObjects, identifier.namespace());
   }
 
+  /**
+   * Checks whether a role exists by reading only its ID, not its privileges.
+   *
+   * @param identifier the role identifier
+   * @return true if the role exists, false if the role or its metalake does not exist
+   */
+  @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "roleExists")
+  public boolean roleExists(NameIdentifier identifier) {
+    AuthorizationUtils.checkRole(identifier);
+
+    try {
+      Long metalakeId =
+          MetalakeMetaService.getInstance().getMetalakeIdByName(identifier.namespace().level(0));
+      getRoleIdByMetalakeIdAndName(metalakeId, identifier.name());
+      return true;
+    } catch (NoSuchEntityException e) {
+      return false;
+    }
+  }
+
   @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "deleteRole")
   public boolean deleteRole(NameIdentifier identifier) {
     AuthorizationUtils.checkRole(identifier);

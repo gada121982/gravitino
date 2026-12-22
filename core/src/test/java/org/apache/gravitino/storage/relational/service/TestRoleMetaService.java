@@ -529,6 +529,14 @@ class TestRoleMetaService extends TestJDBCBackend {
 
     RoleEntity roleEntity = backend.get(role.nameIdentifier(), Entity.EntityType.ROLE);
     assertEquals(role, roleEntity);
+    assertTrue(backend.exists(role.nameIdentifier(), Entity.EntityType.ROLE));
+    assertFalse(
+        backend.exists(
+            AuthorizationUtils.ofRole(anotherMetalakeName, "no-such-role"),
+            Entity.EntityType.ROLE));
+    assertFalse(
+        backend.exists(
+            AuthorizationUtils.ofRole("no_such_metalake", role.name()), Entity.EntityType.ROLE));
 
     // meta data soft delete
     backend.delete(metalake.nameIdentifier(), Entity.EntityType.METALAKE, true);

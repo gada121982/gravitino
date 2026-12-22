@@ -40,7 +40,6 @@ import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.AccessControlDispatcher;
 import org.apache.gravitino.authorization.User;
 import org.apache.gravitino.exceptions.NoSuchGroupException;
-import org.apache.gravitino.exceptions.NoSuchRoleException;
 import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
@@ -114,7 +113,6 @@ public final class ExperimentalIcebergReadRestrictionLoader
     Schema schema = response.tableMetadata().schema();
     MetadataObject table = NameIdentifierUtil.toMetadataObject(tableName, Entity.EntityType.TABLE);
     List<MetadataObject> objects = new ArrayList<>();
-    objects.add(table);
     Map<Integer, MetadataObject> columns = new LinkedHashMap<>();
     for (Types.NestedField field : schema.columns()) {
       NameIdentifier columnName =
@@ -129,6 +127,9 @@ public final class ExperimentalIcebergReadRestrictionLoader
       objects.add(column);
       columns.put(field.fieldId(), column);
     }
+    // Checking a column loads the table, and that load also covers the table object when it comes
+    // later. With the table first, the source catalog would be asked for it twice.
+    objects.add(table);
     Map<MetadataObject, PolicyEntity[]> policies =
         policyDispatcher.listPolicyInfosForMetadataObjects(metalake, objects);
     PolicyEntity[] rowPolicies = policies.get(table);
@@ -420,14 +421,12 @@ public final class ExperimentalIcebergReadRestrictionLoader
         // must fail the load instead of silently selecting the non-member branch.
         // The caller is not told which role: its name is a literal of the policy expression. It
         // is logged here so whoever owns the policy can find it.
-        if (accessControlDispatcher.getRole(metalake, role) == null) {
+        // Only existence matters here: getRole would also load every privilege of the role.
+        if (!accessControlDispatcher.roleExists(metalake, role)) {
           LOG.warn(UNKNOWN_ROLE, role, metalake);
           return Optional.empty();
         }
         return grantedRoles().map(granted -> granted.contains(role));
-      } catch (NoSuchRoleException exception) {
-        LOG.warn(UNKNOWN_ROLE, role, metalake);
-        return Optional.empty();
       } catch (RuntimeException exception) {
         LOG.warn(
             "Failed to resolve role {} in metalake {} for Iceberg read restrictions",

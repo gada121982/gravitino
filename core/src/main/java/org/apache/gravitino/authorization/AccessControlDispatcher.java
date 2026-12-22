@@ -359,6 +359,16 @@ public interface AccessControlDispatcher {
   Role getRole(String metalake, String role) throws NoSuchRoleException, NoSuchMetalakeException;
 
   /**
+   * Checks whether a Role exists without loading its securable objects.
+   *
+   * @param metalake The Metalake of the Role.
+   * @param role The name of the Role.
+   * @return True if the Role exists, false if the Role or the Metalake does not exist.
+   * @throws RuntimeException If checking the Role encounters storage issues.
+   */
+  boolean roleExists(String metalake, String role);
+
+  /**
    * Deletes a Role.
    *
    * @param metalake The Metalake of the Role.

@@ -571,6 +571,18 @@ public class TestAccessControlManager {
   }
 
   @Test
+  public void testRoleExists() {
+    accessControlManager.createRole(
+        METALAKE, "existingRole", ImmutableMap.of(), Lists.newArrayList());
+
+    Assertions.assertTrue(accessControlManager.roleExists(METALAKE, "existingRole"));
+    Assertions.assertFalse(accessControlManager.roleExists(METALAKE, "not-exist"));
+
+    accessControlManager.deleteRole(METALAKE, "existingRole");
+    Assertions.assertFalse(accessControlManager.roleExists(METALAKE, "existingRole"));
+  }
+
+  @Test
   public void testDropRole() {
     Map<String, String> props = ImmutableMap.of("k1", "v1");
 
